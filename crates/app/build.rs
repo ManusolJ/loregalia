@@ -15,8 +15,13 @@ fn main() {
     };
     println!("cargo:rustc-link-arg-bins={argument}");
 
-    if let Err(error) = embed_resource::compile("icon.rc", embed_resource::NONE).manifest_optional()
-    {
-        eprintln!("warning: could not embed the app icon: {error}");
+    let version = env!("CARGO_PKG_VERSION");
+    let numbers = version.replace('.', ",");
+    let macros = [
+        format!("VERSION_NUMBERS={numbers},0"),
+        format!("VERSION_TEXT=\"{version}\""),
+    ];
+    if let Err(error) = embed_resource::compile("icon.rc", &macros).manifest_optional() {
+        println!("cargo:warning=could not embed the app icon and version: {error}");
     }
 }

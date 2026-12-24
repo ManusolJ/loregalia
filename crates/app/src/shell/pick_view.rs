@@ -5,7 +5,7 @@ use gpui_kit::component::{
     Disableable, Selectable, Sizable, button::Button, button::ButtonVariants,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, FontWeight, Role, TestSupportExt, div, px, rgb};
+use gpui_kit::{AnyElement, Context, Role, TestSupportExt, div, px, rgb};
 use loregalia_core::{
     dates, items,
     library::category_of,
@@ -16,7 +16,8 @@ use loregalia_core::{
 
 use super::widgets::{Cover, EmptyPanel};
 use super::{Activate, ITEM_ROW_CONTEXT, Screen, Shell};
-use crate::theme::{DISPLAY_FONT, HOVER_ALPHA, Palette, SELECTED_ALPHA};
+use crate::metrics::{RADIUS_CARD, TypeScale};
+use crate::theme::{HOVER_ALPHA, Palette, SELECTED_ALPHA};
 
 const TIMES: [Option<u32>; 5] = [None, Some(30), Some(60), Some(120), Some(180)];
 const COVER_WIDTH: f32 = 80.0;
@@ -238,7 +239,7 @@ impl Shell {
                             .id("pick-count")
                             .test_support()
                             .aria_label(seen.clone())
-                            .text_xs()
+                            .meta()
                             .text_color(rgb(palette.muted))
                             .child(seen),
                     ),
@@ -293,10 +294,10 @@ impl Shell {
                 move |this, _: &Activate, window, cx| this.activate_item(&id, window, cx)
             }))
             .w_full()
-            .p_3()
+            .p_4()
             .flex()
             .gap_4()
-            .rounded(px(10.0))
+            .rounded(RADIUS_CARD)
             .border_2()
             .border_color(rgb(palette.line))
             .focus_visible(|style| style.border_color(rgb(palette.accent)))
@@ -320,18 +321,10 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .child(div().truncate().section_title().child(item.title.clone()))
                     .child(
                         div()
-                            .truncate()
-                            .font_family(DISPLAY_FONT)
-                            .text_size(px(18.0))
-                            .line_height(px(24.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(item.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
+                            .meta()
                             .text_color(rgb(palette.muted))
                             .child(Self::item_metadata(item)),
                     )

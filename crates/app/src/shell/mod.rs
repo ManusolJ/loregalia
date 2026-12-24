@@ -42,6 +42,7 @@ use loregalia_core::{
 };
 
 use crate::covers::CoverImages;
+use crate::metrics::{ICON, RADIUS_CARD, RADIUS_CONTROL, TypeScale};
 use crate::startup::StorageState;
 use crate::theme::{DISPLAY_FONT, Palette};
 
@@ -671,13 +672,13 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_3()
-                .rounded(px(8.0))
+                .rounded(RADIUS_CARD)
                 .border_1()
                 .border_color(rgb(palette.danger))
                 .bg(rgb(palette.surface))
                 .child(
                     gpui_kit::component::Icon::new(IconName::TriangleAlert)
-                        .with_size(px(20.0))
+                        .with_size(ICON)
                         .text_color(rgb(palette.danger)),
                 )
                 .child(div().flex_1().min_w_0().child(message))
@@ -731,12 +732,7 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .when(!up_next.is_empty(), |section| {
-                        section.child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Everything"),
-                        )
+                        section.child(div().section_title().child("Everything"))
                     })
                     .child(self.items_element(&shelved, None, palette, cx)),
             )
@@ -809,7 +805,7 @@ impl Shell {
                 div()
                     .h(px(16.0))
                     .w(px(LOADING_BLOCK_WIDTH * scale))
-                    .rounded(px(6.0))
+                    .rounded(RADIUS_CONTROL)
                     .bg(rgb(palette.content))
                     .opacity(0.05)
             }))
@@ -821,7 +817,7 @@ impl Shell {
             .flex()
             .gap_0p5()
             .p_0p5()
-            .rounded(px(8.0))
+            .rounded(RADIUS_CARD)
             .bg(rgb(palette.sunken))
             .children(buttons)
             .into_any_element()
@@ -849,10 +845,7 @@ impl Shell {
                     .aria_label(title.clone())
                     .min_w_0()
                     .truncate()
-                    .font_family(DISPLAY_FONT)
-                    .text_size(px(28.0))
-                    .line_height(px(34.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .page_title()
                     .child(title),
             )
             .child(
@@ -959,7 +952,7 @@ impl Shell {
                     .gap_2()
                     .child(
                         gpui_kit::component::Icon::new(row.icon)
-                            .with_size(px(18.0))
+                            .with_size(ICON)
                             .text_color(rgb(if row.selected {
                                 palette.accent
                             } else {
@@ -969,7 +962,7 @@ impl Shell {
                     .child(div().flex_1().min_w_0().truncate().child(row.label))
                     .children(row.count.map(|count| {
                         div()
-                            .text_xs()
+                            .meta()
                             .text_color(rgb(palette.muted))
                             .child(count.to_string())
                     })),
@@ -981,7 +974,7 @@ impl Shell {
         div()
             .px_2()
             .pb_1()
-            .text_xs()
+            .meta()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(palette.muted))
             .child(label)
@@ -1119,7 +1112,7 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_5()
+            .gap_6()
             .px_3()
             .py_4()
             .when(!shows_labels, |sidebar| sidebar.items_center())
@@ -1255,7 +1248,7 @@ impl Render for Shell {
             .flex_col()
             .bg(rgb(palette.bg))
             .text_color(rgb(palette.content))
-            .text_sm()
+            .body()
             .child(Self::title_bar(&palette))
             .child(
                 div()

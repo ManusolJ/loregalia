@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Selectable, Sizable, button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, Context, FontWeight, Role, TestSupportExt, Window, div,
+    Animation, AnimationExt, AnyElement, Context, Role, TestSupportExt, Window, div,
     ease_out_quint, px, rgb,
 };
 use loregalia_core::{dates, details, items, media::MediaKind, providers::Source, text, upcoming};
@@ -13,7 +13,8 @@ use super::Shell;
 use super::lists_view::Direction;
 use super::tags_view::TagTarget;
 use super::widgets::{Cover, TILE_COVER_WIDTH};
-use crate::theme::{DISPLAY_FONT, Palette};
+use crate::metrics::{CHIP_HEIGHT, ICON, RADIUS_CONTROL, RADIUS_ROW, TypeScale};
+use crate::theme::Palette;
 
 pub(super) const DETAIL_WIDTH: f32 = 360.0;
 pub(super) const DOCKED_FROM: f32 = 1280.0;
@@ -153,15 +154,11 @@ impl Shell {
                             .id("detail-title")
                             .test_support()
                             .aria_label(item.title.clone())
-                            .font_family(DISPLAY_FONT)
-                            .text_size(px(24.0))
-                            .line_height(px(28.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .detail_title()
                             .child(item.title.clone()),
                     )
                     .child(
                         div()
-                            .text_sm()
                             .text_color(rgb(palette.muted))
                             .child(Self::item_metadata(item)),
                     )
@@ -170,7 +167,6 @@ impl Shell {
                             .id("detail-finished")
                             .test_support()
                             .aria_label(finished.clone())
-                            .text_sm()
                             .text_color(rgb(palette.muted))
                             .child(finished)
                     })),
@@ -203,8 +199,7 @@ impl Shell {
                         .test_support()
                         .aria_label(shown.clone())
                         .w_full()
-                        .text_sm()
-                        .line_height(px(22.0))
+                        .reading()
                         .child(shown),
                 )
                 .when(long, |section| {
@@ -271,7 +266,7 @@ impl Shell {
                             div()
                                 .w(px(FACT_LABEL_WIDTH))
                                 .flex_none()
-                                .text_xs()
+                                .meta()
                                 .line_height(px(20.0))
                                 .text_color(rgb(palette.muted))
                                 .child(label),
@@ -300,7 +295,7 @@ impl Shell {
                 .flex()
                 .flex_wrap()
                 .gap_1()
-                .text_xs()
+                .meta()
                 .text_color(rgb(palette.muted))
                 .child("Details from")
                 .child(
@@ -352,7 +347,7 @@ impl Shell {
             .flex()
             .gap_1()
             .p_1()
-            .rounded(px(10.0))
+            .rounded(RADIUS_ROW)
             .bg(rgb(palette.sunken))
             .children(
                 self.library
@@ -386,12 +381,12 @@ impl Shell {
                                     .gap_1()
                                     .child(
                                         Icon::new(Self::category_icon(status.category))
-                                            .with_size(px(18.0))
+                                            .with_size(ICON)
                                             .text_color(rgb(color)),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .meta()
                                             .text_color(rgb(if current {
                                                 palette.content
                                             } else {
@@ -498,14 +493,14 @@ impl Shell {
                             .id(format!("detail-list-{}-{}", item.id, list.id))
                             .test_support()
                             .aria_label(list.name.clone())
-                            .h(px(26.0))
-                            .px_3()
+                            .h(CHIP_HEIGHT)
+                            .px_2()
                             .flex()
                             .items_center()
-                            .rounded(px(13.0))
+                            .rounded(RADIUS_CONTROL)
                             .border_1()
                             .border_color(rgb(palette.line))
-                            .text_xs()
+                            .meta()
                             .child(list.name.clone())
                     }))
                     .child(

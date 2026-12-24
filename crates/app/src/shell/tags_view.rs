@@ -11,6 +11,7 @@ use super::Shell;
 use super::drafts::Draft;
 use super::model::load;
 use super::widgets::FORM_WIDTH;
+use crate::metrics::RADIUS_CARD;
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -386,7 +387,7 @@ impl Shell {
                         .flex_col()
                         .gap_0p5()
                         .p_1()
-                        .rounded(px(8.0))
+                        .rounded(RADIUS_CARD)
                         .border_1()
                         .border_color(rgb(palette.line))
                         .children(

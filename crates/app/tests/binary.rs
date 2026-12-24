@@ -43,3 +43,21 @@ fn the_app_reserves_the_same_main_thread_stack_as_macos_and_linux() {
 
     assert_eq!(stack_reserve(&executable), Some(MAIN_THREAD_STACK));
 }
+
+#[test]
+fn the_app_carries_its_version_for_file_properties() {
+    let executable = std::fs::read(env!("CARGO_BIN_EXE_loregalia")).unwrap();
+    let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let holds = |text: &str| {
+        let wanted = wide(text);
+        executable
+            .windows(wanted.len())
+            .any(|window| window == wanted)
+    };
+
+    assert!(holds("VS_VERSION_INFO"));
+    assert!(holds(concat!(
+        "ProductVersion\0",
+        env!("CARGO_PKG_VERSION")
+    )));
+}

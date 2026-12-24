@@ -9,6 +9,7 @@ use super::export_view::{TransferStatus, counted};
 use super::open::Form;
 use super::widgets::Confirmation;
 use super::{Screen, Shell};
+use crate::metrics::TypeScale;
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -240,7 +241,7 @@ impl Shell {
                         .test_support()
                         .aria_label(message.to_owned())
                         .text_color(rgb(palette.danger))
-                        .text_xs()
+                        .meta()
                         .child(message.to_owned()),
                 )
             })

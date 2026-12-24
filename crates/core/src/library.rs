@@ -175,15 +175,16 @@ pub(crate) fn fold(text: &str) -> String {
             'ç' | 'ć' | 'č' => 'c',
             'ď' | 'đ' => 'd',
             'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
-            'ğ' => 'g',
-            'ì'..='ï' | 'ī' | 'ı' => 'i',
-            'ł' => 'l',
-            'ñ' | 'ń' | 'ň' => 'n',
+            'ğ' | 'ģ' => 'g',
+            'ì'..='ï' | 'ī' | 'ı' | 'į' => 'i',
+            'ķ' => 'k',
+            'ł' | 'ľ' | 'ĺ' | 'ļ' => 'l',
+            'ñ' | 'ń' | 'ň' | 'ņ' => 'n',
             'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
-            'ř' => 'r',
-            'ś' | 'ş' | 'š' => 's',
-            'ť' | 'ţ' => 't',
-            'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
+            'ř' | 'ŕ' => 'r',
+            'ś' | 'ş' | 'š' | 'ș' => 's',
+            'ť' | 'ţ' | 'ț' => 't',
+            'ù'..='ü' | 'ū' | 'ů' | 'ű' | 'ų' => 'u',
             'ý' | 'ÿ' => 'y',
             'ź' | 'ż' | 'ž' => 'z',
             '’' | '‘' => '\'',
@@ -236,6 +237,18 @@ mod tests {
     use crate::media::MediaKind;
     use crate::statuses::Category;
     use crate::{Database, items, statuses, tags};
+
+    #[test]
+    fn letters_of_central_and_baltic_languages_are_found_without_their_marks() {
+        for (title, typed) in [
+            ("Moș Crăciun", "mos craciun"),
+            ("Țara", "tara"),
+            ("Ľúbim ťa", "lubim ta"),
+            ("Ķirsis un Ņina", "kirsis un nina"),
+        ] {
+            assert!(super::matches_text(title, typed), "{title}");
+        }
+    }
 
     #[test]
     fn text_matches_every_word_in_any_order() {

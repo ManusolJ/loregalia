@@ -1,5 +1,6 @@
 pub mod covers;
 pub mod http;
+pub mod metrics;
 pub mod shell;
 pub mod single_instance;
 pub mod startup;

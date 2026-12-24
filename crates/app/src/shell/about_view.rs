@@ -11,6 +11,7 @@ use loregalia_core::media::MediaKind;
 
 use super::widgets::FORM_WIDTH;
 use super::{Screen, Shell};
+use crate::metrics::{ICON_SMALL, TypeScale};
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -134,7 +135,7 @@ impl Shell {
                     .text_color(rgb(palette.muted))
                     .child(
                         Icon::new(Self::media_kind_icon(source.kind))
-                            .with_size(px(16.0))
+                            .with_size(ICON_SMALL)
                             .text_color(rgb(palette.muted)),
                     )
                     .child(source.kind.plural_label()),
@@ -151,9 +152,7 @@ impl Shell {
                     )),
             )
             .child(div().flex_1())
-            .children(
-                extra.map(|extra| div().text_xs().text_color(rgb(palette.muted)).child(extra)),
-            )
+            .children(extra.map(|extra| div().meta().text_color(rgb(palette.muted)).child(extra)))
             .into_any_element()
     }
 
@@ -188,7 +187,7 @@ impl Shell {
             .child(
                 div()
                     .pt_2()
-                    .text_base()
+                    .reading()
                     .child("A local-first planner for what to watch, read and play next."),
             )
             .into_any_element();
@@ -197,7 +196,7 @@ impl Shell {
             .test_support()
             .aria_label(TMDB_NOTICE)
             .pt_1()
-            .text_xs()
+            .meta()
             .text_color(rgb(palette.muted))
             .child(format!("{TMDB_NOTICE}."));
         let sources = Self::card("about-sources", "Metadata sources", palette)
@@ -238,7 +237,7 @@ impl Shell {
             .id("about-data")
             .test_support()
             .aria_label(format!("Data file: {data_path}"))
-            .text_xs()
+            .meta()
             .text_color(rgb(palette.muted))
             .child(format!("Data file: {data_path}"))
             .into_any_element();
@@ -263,7 +262,7 @@ impl Shell {
             .child(
                 div().pt_0p5().child(
                     Icon::new(icon)
-                        .with_size(px(16.0))
+                        .with_size(ICON_SMALL)
                         .text_color(rgb(palette.accent)),
                 ),
             )

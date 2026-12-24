@@ -12,6 +12,7 @@ use loregalia_core::{
 };
 
 use super::{NavRow, Shell};
+use crate::metrics::TypeScale;
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -222,7 +223,7 @@ impl Shell {
                             .role(role)
                             .test_support()
                             .aria_label(message.clone())
-                            .text_xs()
+                            .meta()
                             .text_color(rgb(color))
                             .child(message)
                     }),

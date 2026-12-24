@@ -31,6 +31,7 @@ use super::{
     Activate, CONTENT_WIDTH, FirstRow, ITEM_ROW_CONTEXT, LastRow, PAGE_GUTTER, PageDown, PageUp,
     RowDown, RowUp, Screen, Shell, TileLeft, TileRight, detail_docks, sidebar_width,
 };
+use crate::metrics::{ICON_SMALL, RADIUS_ROW, TypeScale};
 use crate::startup::StorageState;
 use crate::theme::{HOVER_ALPHA, Palette, SELECTED_ALPHA};
 
@@ -407,10 +408,10 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_xs()
+                    .meta()
                     .child(
                         Icon::new(IconName::TriangleAlert)
-                            .with_size(px(16.0))
+                            .with_size(ICON_SMALL)
                             .text_color(rgb(palette.status_paused)),
                     )
                     .child(message),
@@ -465,7 +466,7 @@ impl Shell {
                 .text_color(rgb(palette.muted))
                 .child(
                     Icon::new(Self::media_kind_icon(editor.kind))
-                        .with_size(px(16.0))
+                        .with_size(ICON_SMALL)
                         .text_color(rgb(palette.muted)),
                 )
                 .child(known)
@@ -577,7 +578,7 @@ impl Shell {
             .gap_3()
             .px_2()
             .py_2()
-            .rounded(px(10.0))
+            .rounded(RADIUS_ROW)
             .border_2()
             .border_color(rgb(palette.accent).alpha(0.0))
             .focus_visible(|style| style.border_color(rgb(palette.accent)))
@@ -613,7 +614,7 @@ impl Shell {
                             .whitespace_nowrap()
                             .items_center()
                             .gap_x_2()
-                            .text_xs()
+                            .meta()
                             .text_color(rgb(palette.muted))
                             .child(div().flex_none().child(Self::item_metadata(item)))
                             .children(self.upcoming_label(item).map(|label| {
@@ -677,15 +678,10 @@ impl Shell {
                     .items_center()
                     .h(px(SHELF_HEADER))
                     .gap_2()
+                    .child(div().section_title().child("Up next"))
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_base()
-                            .child("Up next"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
+                            .meta()
                             .text_color(rgb(palette.muted))
                             .child("In progress and on hold"),
                     )
@@ -725,7 +721,7 @@ impl Shell {
                             .w(px(TILE_COVER_WIDTH + SHELF_TILE_INSET))
                             .flex_none()
                             .p_1()
-                            .rounded(px(10.0))
+                            .rounded(RADIUS_ROW)
                             .border_2()
                             .border_color(rgb(palette.accent).alpha(0.0))
                             .focus_visible(|style| style.border_color(rgb(palette.accent)))
@@ -743,7 +739,7 @@ impl Shell {
                             ))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .meta()
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
                                     .child(item.title.clone()),
@@ -799,7 +795,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2()
-            .rounded(px(10.0))
+            .rounded(RADIUS_ROW)
             .border_2()
             .border_color(rgb(palette.accent).alpha(0.0))
             .focus_visible(|style| style.border_color(rgb(palette.accent)))
@@ -830,7 +826,7 @@ impl Shell {
                     .child(
                         div()
                             .truncate()
-                            .text_xs()
+                            .meta()
                             .line_height(px(20.0))
                             .text_color(rgb(palette.muted))
                             .child(match self.upcoming_label(item) {
