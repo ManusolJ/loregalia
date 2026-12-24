@@ -1,6 +1,7 @@
 FROM rust:1.99-slim-bookworm AS build
 WORKDIR /src
 COPY . .
+ENV CARGO_PROFILE_RELEASE_PANIC=unwind
 RUN cargo build --release --locked -p loregalia-relay
 
 FROM debian:bookworm-slim

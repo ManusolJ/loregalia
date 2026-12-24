@@ -2,7 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use loregalia_core::Error as CoreError;
-use loregalia_core::providers::relay::ErrorResponse;
+use loregalia_core::providers::relay::{ErrorResponse, NOT_FOUND};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RelayError {
@@ -10,7 +10,6 @@ pub enum RelayError {
     RateLimited,
     NotConfigured,
     NotFound,
-    Cache,
     Internal,
     UpstreamBusy,
     UpstreamRejected,
@@ -35,8 +34,7 @@ impl IntoResponse for RelayError {
             Self::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             Self::NotConfigured => (StatusCode::SERVICE_UNAVAILABLE, "not_configured"),
-            Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
-            Self::Cache => (StatusCode::INTERNAL_SERVER_ERROR, "cache_error"),
+            Self::NotFound => (StatusCode::NOT_FOUND, NOT_FOUND),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
             Self::UpstreamBusy => (StatusCode::SERVICE_UNAVAILABLE, "upstream_busy"),
             Self::UpstreamRejected => (StatusCode::BAD_GATEWAY, "upstream_credentials_rejected"),
