@@ -97,7 +97,7 @@ you like. Tag lists and items with your own labels, then filter by them.
 ### Made to feel at home
 
 - **Light and dark themes**, or follow Windows
-- **Keyboard friendly:** Tab through items, Enter to open, Esc to close
+- **Keyboard friendly:** arrow keys move through items, Enter opens, Esc closes, Ctrl+F searches
 - **Works offline:** your library, lists and statuses stay available without a connection; only
   covers and searches need one
 - **Fast and small:** a native app, under 10 MB to download
@@ -110,9 +110,10 @@ you like. Tag lists and items with your own labels, then filter by them.
 - **Shows and books** are searched directly at TVmaze and Open Library, and covers load from each
   source's image server. They see your IP address like any website. Details for your library are
   fetched in the background, a few at a time, by each item's ID at its source.
-- **Movies and games** go through a small Loregalia server that holds the API keys. It keeps no logs
-  and nothing that identifies you. You can add your own TMDB or IGDB keys in Settings to skip it;
-  they are stored in Windows Credential Manager, not in a file.
+- **Movies and games** go through a small Loregalia server that holds the API keys. It keeps nothing
+  that identifies you: its log holds errors only, never your searches or your address. You can add
+  your own TMDB or IGDB keys in Settings to skip it; they are stored in Windows Credential Manager,
+  not in a file.
 - **Updates:** at most once a day, when it starts, Loregalia asks GitHub for the newest version and
   shows a link if yours is older. GitHub sees your IP address and the version you have. Nothing is
   installed for you, and a switch in Settings turns it off.
