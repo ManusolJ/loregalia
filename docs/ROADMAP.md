@@ -94,3 +94,17 @@ Build each one as described in `ARCHITECTURE.md`, as a separate `agent/*` branch
 - [x] Run on a clean Windows, without the Visual C++ runtime (D-45)
 - [ ] Publish on winget: the manifest script is ready; the owner submits it after a release (D-45)
 - [x] Website at loregalia.app (D-46)
+
+## 7. Review of 1.5.1
+
+- [x] Clicks no longer pass through the details drawer, and corrected titles survive a refresh
+- [x] Save changes in order, and finish them before closing (D-49)
+- [x] Everything reachable by keyboard, with focus always on something visible
+- [x] Its own title bar (D-50), one frame for every page, one scale for type, spacing and radius
+- [x] The relay keeps answering when a request, a client or its cache fails (D-52)
+- [x] Releases published from a job that builds nothing, and a weekly dependency check (D-51)
+- [ ] Deploy the updated relay
+- [ ] Human check on Windows: 200% scaling, two monitors with different scaling, changing the
+      Windows theme while the app follows it, Narrator, and an input method such as Japanese
+- [ ] Start the audit workflow once, and read the first draft release closely
+- [ ] New screenshots for the README; the current ones show the old title bar

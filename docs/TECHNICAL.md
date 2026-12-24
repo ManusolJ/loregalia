@@ -43,6 +43,10 @@ cargo xtask gate
 This runs the project rules, formatting, clippy and all tests. Use `cargo xtask gate --fast` for the
 quick version.
 
+Every Monday the [audit workflow](../.github/workflows/audit.yml) checks the dependencies for known
+vulnerabilities, withdrawn versions and unknown sources. It can also be started by hand on GitHub.
+Dependabot proposes updates once a month, except for `gpui-kit`, which is updated by hand.
+
 ### Build the installer
 
 Install the packager once, then build from the app crate:
@@ -82,10 +86,17 @@ built, or to `http://127.0.0.1:8080` if it was not set. To run the relay, see
    ```
 
 The [release workflow](../.github/workflows/release.yml) checks that the tag matches the version,
-runs the gate, builds the installer and the portable zip with the relay address, and creates a
-**draft** release with both files and their checksums. Read it over on GitHub, then publish it. Copies
-already installed notice a published release within a day of starting; drafts and pre-releases are not
-offered.
+runs the gate, builds the installer and the portable zip with the relay address, and starts the
+built app once to see that it opens a new library. A second job, which builds nothing, attests where
+the files were built and creates a **draft** release with both files and their checksums (D-51).
+Read it over on GitHub, then publish it. To check a downloaded file, run:
+
+```powershell
+gh attestation verify loregalia-setup.exe --repo ManusolJ/loregalia
+```
+
+Copies already installed notice a published release within a day of starting; drafts and
+pre-releases are not offered.
 
 ### Publish on winget
 
