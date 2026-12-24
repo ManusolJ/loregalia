@@ -60,7 +60,7 @@ impl Shell {
             self.transfer = None;
         }
         self.keys_saved = None;
-        self.confirm_remove_keys = false;
+        self.panels.remove_keys = false;
         self.key_inputs = Some(KeyInputs::filled(&self.api_keys, window, cx));
         cx.notify();
     }
@@ -81,19 +81,19 @@ impl Shell {
 
     fn ask_to_remove_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keys_saved = None;
-        self.confirm_remove_keys = true;
+        self.panels.remove_keys = true;
         self.confirm_focus.focus(window, cx);
         cx.notify();
     }
 
     fn keep_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_remove_keys = false;
+        self.panels.remove_keys = false;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn remove_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_remove_keys = false;
+        self.panels.remove_keys = false;
         self.focus_handle.focus(window, cx);
         let none = keys::ApiKeys::default();
         self.key_inputs = Some(KeyInputs::filled(&none, window, cx));
@@ -197,7 +197,7 @@ impl Shell {
     }
 
     fn key_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.confirm_remove_keys {
+        if self.panels.remove_keys {
             return div()
                 .id("remove-keys-confirmation")
                 .role(Role::Alert)

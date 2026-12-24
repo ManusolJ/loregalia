@@ -20,6 +20,7 @@ use loregalia_core::{
 
 use super::Shell;
 use super::items_view::ItemEditor;
+use super::open::Form;
 use super::widgets::{Cover, ROW_COVER_WIDTH};
 use crate::startup::StorageState;
 use crate::theme::Palette;
@@ -167,8 +168,8 @@ impl Shell {
             today: self.today.clone(),
         };
         let due = items::next_due(
-            &self.items,
-            &self.statuses,
+            &self.library.items,
+            &self.library.statuses,
             &rhythm,
             &self.refresh.attempted,
         )?;
@@ -191,11 +192,8 @@ impl Shell {
             Ok(updated) => {
                 self.refresh.failures = 0;
                 self.reloads.interrupt();
-                if let Some(item) = updated
-                    && let Some(index) = self.item_index.get(&item.id)
-                    && let Some(slot) = self.items.get_mut(*index)
-                {
-                    *slot = item;
+                if let Some(item) = updated {
+                    self.library.replace(item);
                 }
                 cx.notify();
             }
@@ -213,7 +211,7 @@ impl Shell {
     }
 
     pub(super) fn search_metadata(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.item_editor else {
+        let Some(Form::Item(editor)) = &mut self.form else {
             return;
         };
         if editor.id.is_some() || !providers::supported(editor.kind) {
@@ -245,7 +243,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(editor) = &mut this.item_editor else {
+                let Some(Form::Item(editor)) = &mut this.form else {
                     return;
                 };
                 if editor.search_request != request || editor.kind != kind {
@@ -282,7 +280,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(editor) = &mut self.item_editor else {
+        let Some(Form::Item(editor)) = &mut self.form else {
             return;
         };
         let results = match &editor.search {
@@ -398,13 +396,6 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn has_candidate(&self, candidate: &Candidate) -> bool {
-        self.items.iter().any(|item| {
-            item.source.as_deref() == Some(candidate.source.key())
-                && item.external_id.as_deref() == Some(candidate.external_id.as_str())
-        })
-    }
-
     pub(super) fn metadata_search_element(
         &self,
         editor: &ItemEditor,
@@ -485,7 +476,7 @@ impl Shell {
             ),
             SearchStatus::Results(results) => {
                 let results = results.iter().map(|candidate| {
-                    let already_added = self.has_candidate(candidate);
+                    let already_added = self.library.has_candidate(candidate);
                     let label = candidate_label(candidate, already_added);
                     let source = candidate.source;
                     let external_id = candidate.external_id.clone();

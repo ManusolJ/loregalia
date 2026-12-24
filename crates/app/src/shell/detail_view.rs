@@ -45,7 +45,7 @@ impl Shell {
 
     pub(super) fn detail_item(&self) -> Option<&items::Item> {
         let id = self.detail.as_deref()?;
-        self.item(id)
+        self.library.item(id)
     }
 
     pub(super) fn detail_element(
@@ -355,7 +355,8 @@ impl Shell {
             .rounded(px(10.0))
             .bg(rgb(palette.sunken))
             .children(
-                self.statuses
+                self.library
+                    .statuses
                     .iter()
                     .filter(|status| status.media_kind == item.media_kind)
                     .map(|status| {
@@ -413,7 +414,7 @@ impl Shell {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tag_picker = match &self.tag_editor {
+        let tag_picker = match &self.panels.tags {
             Some(editor) if matches!(&editor.target, TagTarget::Item(id) if id == &item.id) => {
                 Some(self.tag_picker_element(editor, palette, cx))
             }
@@ -434,7 +435,8 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .children(
-                        self.tags_for(&self.item_tags, &item.id)
+                        self.library
+                            .tags_for(&self.library.item_tags, &item.id)
                             .into_iter()
                             .map(|tag| {
                                 Self::tag_chip(
@@ -467,13 +469,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let picker_id = item.id.clone();
-        let picker = (self.list_picker.as_deref() == Some(item.id.as_str()))
+        let picker = (self.panels.lists_of.as_deref() == Some(item.id.as_str()))
             .then(|| self.list_picker_element(item, palette, cx));
         let lists: Vec<_> = self
+            .library
             .lists
             .iter()
             .filter(|list| {
-                self.memberships.iter().any(|membership| {
+                self.library.memberships.iter().any(|membership| {
                     membership.list_id == list.id && membership.item_id == item.id
                 })
             })
@@ -530,7 +533,8 @@ impl Shell {
         let edit_id = item.id.clone();
         let delete_id = item.id.clone();
         let remove = self.selected.clone().filter(|list_id| {
-            self.memberships
+            self.library
+                .memberships
                 .iter()
                 .any(|membership| &membership.list_id == list_id && membership.item_id == item.id)
         });

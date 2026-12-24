@@ -21,13 +21,15 @@ use super::drafts::Draft;
 use super::export_view::counted;
 use super::lists_view::Direction;
 use super::metadata_view::SearchStatus;
+use super::model::load;
+use super::open::Form;
 use super::roving::Step;
 use super::widgets::{
     Confirmation, Cover, FORM_WIDTH, GRID_COVER_WIDTH, ROW_COVER_WIDTH, TILE_COVER_WIDTH,
 };
 use super::{
     Activate, CONTENT_WIDTH, FirstRow, ITEM_ROW_CONTEXT, LastRow, PAGE_GUTTER, PageDown, PageUp,
-    RowDown, RowUp, Screen, Shell, TileLeft, TileRight, detail_docks, load, sidebar_width,
+    RowDown, RowUp, Screen, Shell, TileLeft, TileRight, detail_docks, sidebar_width,
 };
 use crate::startup::StorageState;
 use crate::theme::{HOVER_ALPHA, Palette, SELECTED_ALPHA};
@@ -89,7 +91,7 @@ impl Shell {
         self.close_editors();
         self.clear_find();
         self.detail = None;
-        self.item_editor = Some(ItemEditor {
+        self.form = Some(Form::Item(ItemEditor {
             id: None,
             from_source: None,
             was: MediaKind::Movie,
@@ -100,7 +102,7 @@ impl Shell {
             search: SearchStatus::Idle,
             search_request: 0,
             lookup: None,
-        });
+        }));
         cx.notify();
     }
 
@@ -110,7 +112,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self.item(&id) else {
+        let Some(item) = self.library.item(&id) else {
             return;
         };
         let from_source = item.source.as_deref().and_then(Source::from_key);
@@ -138,7 +140,7 @@ impl Shell {
         }
 
         self.close_editors();
-        self.item_editor = Some(ItemEditor {
+        self.form = Some(Form::Item(ItemEditor {
             id: Some(id),
             from_source,
             was: kind,
@@ -149,12 +151,12 @@ impl Shell {
             search: SearchStatus::Idle,
             search_request: 0,
             lookup: None,
-        });
+        }));
         cx.notify();
     }
 
     pub(super) fn select_item_kind(&mut self, kind: MediaKind, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.item_editor else {
+        let Some(Form::Item(editor)) = &mut self.form else {
             return;
         };
         if editor.kind == kind {
@@ -170,16 +172,20 @@ impl Shell {
     }
 
     pub(super) fn save_item(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.item_editor.take() else {
-            return;
+        let editor = match self.form.take() {
+            Some(Form::Item(editor)) => editor,
+            other => {
+                self.form = other;
+                return;
+            }
         };
         let title = editor.title.read(cx).value().trim().to_owned();
         let Ok(year) = self.typed_year(&editor, cx) else {
-            self.item_editor = Some(editor);
+            self.form = Some(Form::Item(editor));
             return;
         };
         if title.is_empty() {
-            self.item_editor = Some(editor);
+            self.form = Some(Form::Item(editor));
             return;
         }
         let StorageState::Ready(path) = self.storage.clone() else {
@@ -246,26 +252,26 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.close_editors();
-        self.detail_behind = self.detail.take();
-        self.confirm_delete_item = Some(id);
+        let behind = self.detail.take();
+        self.form = Some(Form::DeleteItem { id, behind });
         self.confirm_focus.focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn cancel_delete_item(&mut self, cx: &mut Context<Self>) {
-        self.confirm_delete_item = None;
-        self.detail = self.detail_behind.take();
-        if self.detail.is_some() {
+        if let Some(Form::DeleteItem { behind, .. }) = self.form.take()
+            && behind.is_some()
+        {
+            self.detail = behind;
             self.refocus = Some(self.detail_focus.clone());
         }
         cx.notify();
     }
 
     pub(super) fn delete_item(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.confirm_delete_item.take() else {
+        let Some(Form::DeleteItem { id, .. }) = self.form.take() else {
             return;
         };
-        self.detail_behind = None;
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
@@ -296,17 +302,15 @@ impl Shell {
 
     pub(super) fn item_editor_element(
         &self,
+        editor: &ItemEditor,
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(editor) = &self.item_editor else {
-            return self.empty_element(palette, cx);
-        };
         let title = editor.title.read(cx).value().trim().to_owned();
         let year = self.typed_year(editor, cx);
         let can_save = !title.is_empty() && year.is_ok();
         let duplicate = if editor.id.is_none() && editor.lookup.is_none() {
-            items::duplicate(&self.items, editor.kind, &title)
+            items::duplicate(&self.library.items, editor.kind, &title)
         } else {
             None
         };
@@ -468,7 +472,7 @@ impl Shell {
             .id
             .as_deref()
             .filter(|_| editor.was == MediaKind::Show && editor.kind != MediaKind::Show)
-            .map_or(0, |id| self.seasons_for(id).len());
+            .map_or(0, |id| self.library.seasons_for(id).len());
 
         div()
             .flex()
@@ -507,9 +511,10 @@ impl Shell {
     ) -> AnyElement {
         let selected = self.detail.as_deref() == Some(item.id.as_str());
         let badge = self
+            .library
             .status_of(&item.status_id)
             .map(|status| Self::status_badge(status, format!("item-status-{}", item.id), palette));
-        let tags = self.tags_for(&self.item_tags, &item.id);
+        let tags = self.library.tags_for(&self.library.item_tags, &item.id);
         let id = item.id.clone();
 
         let mut moves = div().flex().items_center().gap_1();
@@ -739,7 +744,7 @@ impl Shell {
                                     .truncate()
                                     .child(item.title.clone()),
                             )
-                            .children(self.status_of(&item.status_id).map(|status| {
+                            .children(self.library.status_of(&item.status_id).map(|status| {
                                 div().flex().child(Self::status_badge(
                                     status,
                                     format!("up-next-status-{}", item.id),
@@ -756,7 +761,7 @@ impl Shell {
             return None;
         }
 
-        upcoming(item, &self.statuses, &self.today).map(|found| found.label(&self.today))
+        upcoming(item, &self.library.statuses, &self.today).map(|found| found.label(&self.today))
     }
 
     fn item_tile(
@@ -836,7 +841,7 @@ impl Shell {
                             }),
                     ),
             )
-            .children(self.status_of(&item.status_id).map(|status| {
+            .children(self.library.status_of(&item.status_id).map(|status| {
                 div().flex().child(Self::status_badge(
                     status,
                     format!("item-status-{}", item.id),
@@ -1013,6 +1018,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = self
+            .library
             .items
             .iter()
             .find(|item| item.id == id)

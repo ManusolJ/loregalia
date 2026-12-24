@@ -289,24 +289,6 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn tags_for<'a>(
-        &'a self,
-        links: &'a [tags::Tagging],
-        owner_id: &str,
-    ) -> Vec<&'a tags::Tag> {
-        let mut attached: Vec<&tags::Tag> = links
-            .iter()
-            .filter(|link| link.owner_id == owner_id)
-            .filter_map(|link| self.tags.iter().find(|tag| tag.id == link.tag_id))
-            .collect();
-        attached.sort_by(|left, right| left.name.cmp(&right.name));
-        attached
-    }
-
-    pub(super) fn status_of(&self, status_id: &str) -> Option<&statuses::Status> {
-        self.statuses.iter().find(|status| status.id == status_id)
-    }
-
     pub(super) fn category_color(palette: &Palette, category: statuses::Category) -> u32 {
         match category {
             statuses::Category::Planned => palette.status_planned,

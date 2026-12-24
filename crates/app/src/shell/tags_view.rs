@@ -7,9 +7,10 @@ use gpui_kit::{
 };
 use loregalia_core::{Database, library, tags};
 
+use super::Shell;
 use super::drafts::Draft;
+use super::model::load;
 use super::widgets::FORM_WIDTH;
-use super::{Shell, load};
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -39,7 +40,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let same = self
-            .tag_editor
+            .panels
+            .tags
             .as_ref()
             .is_some_and(|editor| editor.target == target);
         self.close_inline_panels();
@@ -55,12 +57,12 @@ impl Shell {
             this.save_tag(window, cx)
         });
 
-        self.tag_editor = Some(TagEditor { target, input });
+        self.panels.tags = Some(TagEditor { target, input });
         cx.notify();
     }
 
     pub(super) fn save_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &self.tag_editor else {
+        let Some(editor) = &self.panels.tags else {
             return;
         };
         let name = editor.input.read(cx).value().trim().to_owned();
@@ -91,7 +93,7 @@ impl Shell {
     }
 
     pub(super) fn toggle_tag(&mut self, target: TagTarget, tag_id: String, cx: &mut Context<Self>) {
-        let attached = self.tag_is_attached(&target, &tag_id);
+        let attached = self.library.tag_is_attached(&target, &tag_id);
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
@@ -131,8 +133,8 @@ impl Shell {
         focus.focus(window, cx);
         Self::submit_on_enter(&input, window, cx, |this, _, cx| this.save_tag_rename(cx));
 
-        self.confirm_delete_tag = None;
-        self.renaming_tag = Some(TagRename {
+        self.panels.delete_tag = None;
+        self.panels.rename_tag = Some(TagRename {
             id: tag.id.clone(),
             input,
         });
@@ -140,16 +142,16 @@ impl Shell {
     }
 
     pub(super) fn save_tag_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(rename) = self.renaming_tag.take() else {
+        let Some(rename) = self.panels.rename_tag.take() else {
             return;
         };
         let name = rename.input.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            self.renaming_tag = Some(rename);
+            self.panels.rename_tag = Some(rename);
             return;
         }
-        if self.tag_name_taken(&rename.id, &name) {
-            self.renaming_tag = Some(rename);
+        if self.library.tag_name_taken(&rename.id, &name) {
+            self.panels.rename_tag = Some(rename);
             return;
         }
         let StorageState::Ready(path) = self.storage.clone() else {
@@ -164,30 +166,24 @@ impl Shell {
         });
     }
 
-    fn tag_name_taken(&self, id: &str, name: &str) -> bool {
-        self.tags
-            .iter()
-            .any(|tag| tag.id != id && tag.name.eq_ignore_ascii_case(name))
-    }
-
     pub(super) fn cancel_tag_rename(&mut self, cx: &mut Context<Self>) {
-        self.renaming_tag = None;
+        self.panels.rename_tag = None;
         cx.notify();
     }
 
     pub(super) fn begin_delete_tag(&mut self, tag_id: String, cx: &mut Context<Self>) {
-        self.renaming_tag = None;
-        self.confirm_delete_tag = Some(tag_id);
+        self.panels.rename_tag = None;
+        self.panels.delete_tag = Some(tag_id);
         cx.notify();
     }
 
     pub(super) fn cancel_delete_tag(&mut self, cx: &mut Context<Self>) {
-        self.confirm_delete_tag = None;
+        self.panels.delete_tag = None;
         cx.notify();
     }
 
     pub(super) fn delete_tag(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.confirm_delete_tag.take() else {
+        let Some(id) = self.panels.delete_tag.take() else {
             return;
         };
         let StorageState::Ready(path) = self.storage.clone() else {
@@ -199,24 +195,6 @@ impl Shell {
             tags::delete(&database, &id)?;
             load(&database)
         });
-    }
-
-    pub(super) fn tag_is_attached(&self, target: &TagTarget, tag_id: &str) -> bool {
-        match target {
-            TagTarget::Item(id) => self
-                .item_tags
-                .iter()
-                .any(|link| &link.owner_id == id && link.tag_id == tag_id),
-            TagTarget::List(id) => self
-                .list_tags
-                .iter()
-                .any(|link| &link.owner_id == id && link.tag_id == tag_id),
-        }
-    }
-
-    pub(super) fn close_tag_panels(&mut self) {
-        self.renaming_tag = None;
-        self.confirm_delete_tag = None;
     }
 
     pub(super) fn tags_button(target: TagTarget, id: String, cx: &mut Context<Self>) -> Button {
@@ -237,11 +215,11 @@ impl Shell {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(rename) = &self.renaming_tag
+        if let Some(rename) = &self.panels.rename_tag
             && rename.id == tag.id
         {
             let name = rename.input.read(cx).value().trim().to_owned();
-            let taken = self.tag_name_taken(&rename.id, &name);
+            let taken = self.library.tag_name_taken(&rename.id, &name);
 
             return div()
                 .id(format!("tag-row-{}", tag.id))
@@ -281,7 +259,7 @@ impl Shell {
                 .into_any_element();
         }
 
-        if self.confirm_delete_tag.as_deref() == Some(tag.id.as_str()) {
+        if self.panels.delete_tag.as_deref() == Some(tag.id.as_str()) {
             let message = format!("Delete tag \"{}\"?", tag.name);
 
             return div()
@@ -309,7 +287,7 @@ impl Shell {
 
         let target = target.clone();
         let tag_id = tag.id.clone();
-        let attached = self.tag_is_attached(&target, &tag.id);
+        let attached = self.library.tag_is_attached(&target, &tag.id);
         let rename_target = tag.clone();
         let delete_id = tag.id.clone();
 
@@ -368,6 +346,7 @@ impl Shell {
         let target = editor.target.clone();
         let typed = editor.input.read(cx).value().trim().to_owned();
         let matching: Vec<&tags::Tag> = self
+            .library
             .tags
             .iter()
             .filter(|tag| library::matches_text(&tag.name, &typed))

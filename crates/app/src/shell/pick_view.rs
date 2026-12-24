@@ -60,10 +60,10 @@ impl Shell {
 
     fn shelves(&self) -> Shelves<'_> {
         Shelves {
-            items: &self.items,
-            statuses: &self.statuses,
-            lists: &self.lists,
-            memberships: &self.memberships,
+            items: &self.library.items,
+            statuses: &self.library.statuses,
+            lists: &self.library.lists,
+            memberships: &self.library.memberships,
         }
     }
 
@@ -102,8 +102,9 @@ impl Shell {
 
     fn start_item(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(status) = self
+            .library
             .item(id)
-            .and_then(|item| pick::start_status(&self.statuses, item.media_kind))
+            .and_then(|item| pick::start_status(&self.library.statuses, item.media_kind))
             .map(|status| status.id.clone())
         else {
             return;
@@ -251,7 +252,7 @@ impl Shell {
                     .flex_col()
                     .gap_3()
                     .children(shown.iter().filter_map(|suggestion| {
-                        let item = self.item(&suggestion.item_id)?;
+                        let item = self.library.item(&suggestion.item_id)?;
                         Some(self.pick_card(item, &suggestion.reasons, palette, cx))
                     })),
             )
@@ -266,9 +267,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.detail.as_deref() == Some(item.id.as_str());
-        let started = pick::start_status(&self.statuses, item.media_kind)
+        let started = pick::start_status(&self.library.statuses, item.media_kind)
             .is_some_and(|status| status.id == item.status_id);
-        let on_hold = category_of(&self.statuses, &item.status_id) == Some(Category::Paused);
+        let on_hold =
+            category_of(&self.library.statuses, &item.status_id) == Some(Category::Paused);
         let label = match (started, on_hold) {
             (true, _) => "Started",
             (false, true) => "Resume",
