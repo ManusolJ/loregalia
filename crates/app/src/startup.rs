@@ -25,6 +25,21 @@ pub struct Startup {
     pub damaged_library: Option<PathBuf>,
 }
 
+const UNREACHABLE: &str = "Loregalia is already running, but this copy cannot reach it. It may have \
+     been started as administrator. Use that window, or close it and start Loregalia again.";
+
+impl Startup {
+    pub fn already_running() -> Self {
+        Self {
+            storage: StorageState::Failed(UNREACHABLE.to_owned()),
+            log_path: None,
+            theme: Theme::Dark,
+            window: None,
+            damaged_library: None,
+        }
+    }
+}
+
 pub fn prepare() -> Startup {
     let location = storage::locate_data_directory();
     let note = location
@@ -270,6 +285,7 @@ mod tests {
                 height: 950.0,
             },
             maximized: true,
+            display: None,
         };
         window::set_placement(&database, closed).unwrap();
         drop(database);

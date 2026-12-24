@@ -14,7 +14,8 @@ use loregalia_core::{
     seasons,
 };
 
-use super::{Shell, load};
+use super::Shell;
+use super::model::load;
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -152,9 +153,9 @@ impl Shell {
         )
     }
     pub(super) fn close_season_panels(&mut self) {
-        self.season_editor = None;
-        self.season_status_picker = None;
-        self.confirm_delete_season = None;
+        self.panels.add_season = None;
+        self.panels.season_status = None;
+        self.panels.delete_season = None;
     }
 
     pub(super) fn toggle_seasons(
@@ -164,7 +165,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let same = self
-            .season_editor
+            .panels
+            .add_season
             .as_ref()
             .is_some_and(|editor| editor.show_id == show_id);
         self.close_inline_panels();
@@ -180,12 +182,12 @@ impl Shell {
             this.add_season(window, cx)
         });
 
-        self.season_editor = Some(SeasonEditor { show_id, number });
+        self.panels.add_season = Some(SeasonEditor { show_id, number });
         cx.notify();
     }
 
     pub(super) fn add_season(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &self.season_editor else {
+        let Some(editor) = &self.panels.add_season else {
             return;
         };
         let Some(number) = season_number(editor.number.read(cx).value().as_ref()) else {
@@ -193,7 +195,7 @@ impl Shell {
         };
         let show_id = editor.show_id.clone();
         let input = editor.number.clone();
-        if self.has_season(&show_id, number) {
+        if self.library.has_season(&show_id, number) {
             return;
         }
         let StorageState::Ready(path) = self.storage.clone() else {
@@ -209,15 +211,9 @@ impl Shell {
         });
     }
 
-    fn has_season(&self, show_id: &str, number: i32) -> bool {
-        self.seasons
-            .iter()
-            .any(|season| season.show_id == show_id && season.season_number == number)
-    }
-
     pub(super) fn toggle_season_status(&mut self, season_id: String, cx: &mut Context<Self>) {
-        self.season_status_picker =
-            if self.season_status_picker.as_deref() == Some(season_id.as_str()) {
+        self.panels.season_status =
+            if self.panels.season_status.as_deref() == Some(season_id.as_str()) {
                 None
             } else {
                 Some(season_id)
@@ -234,7 +230,7 @@ impl Shell {
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
-        self.season_status_picker = None;
+        self.panels.season_status = None;
 
         self.reload_after(cx, async move {
             let database = Database::open(path)?;
@@ -249,20 +245,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.season_status_picker = None;
-        self.confirm_delete_season = Some(season_id);
+        self.panels.season_status = None;
+        self.panels.delete_season = Some(season_id);
         self.confirm_focus.focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn cancel_delete_season(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_delete_season = None;
+        self.panels.delete_season = None;
         self.focus_after_panel(window, cx);
         cx.notify();
     }
 
     pub(super) fn delete_season(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.confirm_delete_season.take() else {
+        let Some(id) = self.panels.delete_season.take() else {
             return;
         };
         self.focus_after_panel(window, cx);
@@ -277,13 +273,6 @@ impl Shell {
         });
     }
 
-    pub(super) fn seasons_for(&self, show_id: &str) -> Vec<&seasons::Season> {
-        self.seasons
-            .iter()
-            .filter(|season| season.show_id == show_id)
-            .collect()
-    }
-
     pub(super) fn season_row(
         &self,
         season: &seasons::Season,
@@ -291,7 +280,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let label = format!("Season {}", season.season_number);
-        if self.confirm_delete_season.as_deref() == Some(season.id.as_str()) {
+        if self.panels.delete_season.as_deref() == Some(season.id.as_str()) {
             return div()
                 .id(format!("season-{}", season.id))
                 .role(Role::ListItem)
@@ -304,7 +293,8 @@ impl Shell {
                 .into_any_element();
         }
         let chip =
-            self.statuses
+            self.library
+                .statuses
                 .iter()
                 .find(|status| status.id == season.status_id)
                 .map(|status| {
@@ -314,7 +304,7 @@ impl Shell {
                             this.toggle_season_status(season_id.clone(), cx)
                         }))
                 });
-        let picker = (self.season_status_picker.as_deref() == Some(season.id.as_str()))
+        let picker = (self.panels.season_status.as_deref() == Some(season.id.as_str()))
             .then(|| self.season_status_picker_element(season, cx));
 
         div()
@@ -369,7 +359,8 @@ impl Shell {
             .flex_wrap()
             .gap_1()
             .children(
-                self.statuses
+                self.library
+                    .statuses
                     .iter()
                     .filter(|status| status.media_kind == MediaKind::Show)
                     .map(|status| {
@@ -428,9 +419,10 @@ impl Shell {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let seasons = self.seasons_for(&show.id);
+        let seasons = self.library.seasons_for(&show.id);
         let editor = self
-            .season_editor
+            .panels
+            .add_season
             .as_ref()
             .filter(|editor| editor.show_id == show.id);
         let show_id = show.id.clone();
@@ -481,17 +473,15 @@ impl Shell {
                     .child("No seasons yet")
                     .into_any_element()
             } else {
-                div()
+                let rows = seasons
+                    .iter()
+                    .map(|season| self.season_row(season, palette, cx))
+                    .collect();
+                self.season_rows
+                    .column(rows, cx)
                     .id("seasons")
                     .role(Role::List)
                     .test_support()
-                    .flex()
-                    .flex_col()
-                    .children(
-                        seasons
-                            .iter()
-                            .map(|season| self.season_row(season, palette, cx)),
-                    )
                     .into_any_element()
             })
             .children(editor.map(|editor| self.season_form(editor, palette, cx)))
@@ -505,7 +495,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let number = season_number(editor.number.read(cx).value().as_ref());
-        let known = number.filter(|number| self.has_season(&editor.show_id, *number));
+        let known = number.filter(|number| self.library.has_season(&editor.show_id, *number));
 
         div()
             .flex()

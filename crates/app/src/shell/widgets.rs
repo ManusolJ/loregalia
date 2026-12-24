@@ -2,7 +2,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Selectable, Sizable, button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, ElementId, FontWeight, ObjectFit, Role, TestSupportExt, div, img, px, rgb,
+    AnyElement, Context, Div, ElementId, FontWeight, ObjectFit, Role, TestSupportExt, div, img, px,
+    rgb,
 };
 use loregalia_core::{dates, items, media::MediaKind, statuses, tags};
 
@@ -13,6 +14,7 @@ pub(super) const ROW_COVER_WIDTH: f32 = 40.0;
 pub(super) const TILE_COVER_WIDTH: f32 = 112.0;
 pub(super) const GRID_COVER_WIDTH: f32 = 144.0;
 pub(super) const FORM_WIDTH: f32 = 640.0;
+const NOTE_WIDTH: f32 = 520.0;
 const SELECTED_BAR: f32 = 2.0;
 
 pub(super) struct Confirmation {
@@ -55,6 +57,7 @@ impl<'a> Cover<'a> {
 
 impl Shell {
     pub(super) fn confirm_element(
+        &self,
         confirmation: Confirmation,
         message: String,
         cancel: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -95,6 +98,7 @@ impl Shell {
                     .child(
                         Button::new(confirmation.cancel_id)
                             .label("Cancel")
+                            .track_focus(&self.confirm_focus)
                             .on_click(cx.listener(move |this, _, _, cx| cancel(this, cx))),
                     )
                     .child(
@@ -116,11 +120,42 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn labelled(
-        label: &'static str,
-        input: impl IntoElement,
+    pub(super) fn card(
+        id: &'static str,
+        title: &'static str,
         palette: &Palette,
-    ) -> gpui_kit::Div {
+    ) -> impl ParentElement + IntoElement + use<> {
+        div()
+            .id(id)
+            .role(Role::Region)
+            .test_support()
+            .aria_label(title)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .rounded(px(8.0))
+            .bg(rgb(palette.surface))
+            .border_1()
+            .border_color(rgb(palette.line))
+            .child(
+                div()
+                    .text_base()
+                    .line_height(px(24.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+    }
+
+    pub(super) fn note(text: &'static str, palette: &Palette) -> AnyElement {
+        div()
+            .max_w(px(NOTE_WIDTH))
+            .text_color(rgb(palette.muted))
+            .child(text)
+            .into_any_element()
+    }
+
+    pub(super) fn labelled(label: &'static str, input: impl IntoElement, palette: &Palette) -> Div {
         div()
             .flex()
             .flex_col()
@@ -254,24 +289,6 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn tags_for<'a>(
-        &'a self,
-        links: &'a [tags::Tagging],
-        owner_id: &str,
-    ) -> Vec<&'a tags::Tag> {
-        let mut attached: Vec<&tags::Tag> = links
-            .iter()
-            .filter(|link| link.owner_id == owner_id)
-            .filter_map(|link| self.tags.iter().find(|tag| tag.id == link.tag_id))
-            .collect();
-        attached.sort_by(|left, right| left.name.cmp(&right.name));
-        attached
-    }
-
-    pub(super) fn status_of(&self, status_id: &str) -> Option<&statuses::Status> {
-        self.statuses.iter().find(|status| status.id == status_id)
-    }
-
     pub(super) fn category_color(palette: &Palette, category: statuses::Category) -> u32 {
         match category {
             statuses::Category::Planned => palette.status_planned,
@@ -292,7 +309,7 @@ impl Shell {
         }
     }
 
-    fn status_content(status: &statuses::Status, palette: &Palette) -> gpui_kit::Div {
+    fn status_content(status: &statuses::Status, palette: &Palette) -> Div {
         let color = rgb(Self::category_color(palette, status.category));
 
         div()

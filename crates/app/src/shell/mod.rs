@@ -6,8 +6,12 @@ mod find_view;
 mod items_view;
 mod lists_view;
 mod metadata_view;
+mod model;
+mod open;
 mod pick_view;
+mod queue;
 mod restore_view;
+mod reveal;
 mod roving;
 mod seasons_view;
 mod settings_view;
@@ -24,17 +28,17 @@ use std::sync::{Arc, LazyLock};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable, button::Button, button::ButtonVariants,
+    Disableable, Selectable, Sizable, TitleBar, button::Button, button::ButtonVariants,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    KeyBinding, Pixels, Role, ScrollHandle, TestSupportExt, Window, actions, div, img, px, rgb,
+    KeyBinding, Pixels, Role, Task, TestSupportExt, Window, actions, div, img, px, rgb,
 };
 use loregalia_core::library::{self, Shelf};
 use loregalia_core::{
     Database, Result as CoreResult, dates, items, keys, list_items, lists, log, media::MediaKind,
-    providers::tvmaze, seasons, settings, statuses, tags,
+    providers::tvmaze, settings,
 };
 
 use crate::covers::CoverImages;
@@ -45,15 +49,15 @@ use detail_view::DOCKED_FROM;
 use drafts::Draft;
 use export_view::TransferStatus;
 use find_view::FindState;
-use items_view::ItemEditor;
-use lists_view::{AddPicker, Editor, Nudge};
+use lists_view::Nudge;
 pub use metadata_view::{MetadataDetails, MetadataSearch, MetadataSeasons, REFRESH_PACE};
 use metadata_view::{RefreshState, default_details, default_search};
+use model::{Library, load};
+use open::{Form, Panels};
 use pick_view::PickState;
-use restore_view::PendingRestore;
-use seasons_view::{SeasonEditor, SeasonFetch};
+use reveal::Reveal;
+use seasons_view::SeasonFetch;
 use settings_view::KeyInputs;
-use tags_view::{TagEditor, TagRename};
 pub use updates_view::UpdateCheck;
 use updates_view::UpdateState;
 use viewport::{Arrival, Reloads, Viewport};
@@ -70,7 +74,7 @@ const LOADING_BLOCK_WIDTH: f32 = 320.0;
 const CONTENT_WIDTH: f32 = 1280.0;
 const PAGE_WIDTH: f32 = 760.0;
 const PAGE_GUTTER: f32 = 32.0;
-const BRAND_SIZE: f32 = 26.0;
+const BRAND_SIZE: f32 = 20.0;
 
 static BRAND_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
@@ -133,7 +137,14 @@ pub struct Shell {
     detail_focus: FocusHandle,
     confirm_focus: FocusHandle,
     refocus: Option<FocusHandle>,
-    detail_scroll: ScrollHandle,
+    writes: Option<Task<()>>,
+    waiting: usize,
+    searches: u64,
+    keys_unread: Option<String>,
+    panel: Reveal,
+    season_rows: Reveal,
+    page: Reveal,
+    page_shown: Option<(Screen, bool)>,
     cursor: Option<String>,
     nudge: Option<Nudge>,
     moved: Option<String>,
@@ -150,16 +161,11 @@ pub struct Shell {
     layout: settings::Layout,
     settings_error: Option<String>,
     keys_saved: Option<&'static str>,
-    confirm_remove_keys: bool,
     api_keys: keys::ApiKeys,
     secrets: Arc<dyn keys::SecretStore>,
     key_inputs: Option<KeyInputs>,
-    lists: Vec<lists::List>,
-    items: Vec<items::Item>,
-    item_index: HashMap<String, usize>,
     viewport: Viewport,
     transfer: Option<TransferStatus>,
-    pending_restore: Option<PendingRestore>,
     damaged_library: Option<PathBuf>,
     editing: bool,
     pick: PickState,
@@ -170,12 +176,6 @@ pub struct Shell {
     followed: Option<String>,
     reloads: Reloads,
     batch_failed: bool,
-    statuses: Vec<statuses::Status>,
-    memberships: Vec<list_items::Membership>,
-    tags: Vec<tags::Tag>,
-    item_tags: Vec<tags::Tagging>,
-    list_tags: Vec<tags::Tagging>,
-    seasons: Vec<seasons::Season>,
     error: Option<String>,
     loading: bool,
     loaded: bool,
@@ -185,43 +185,10 @@ pub struct Shell {
     sort: list_items::Sort,
     selected: Option<String>,
     detail: Option<String>,
-    editor: Option<Editor>,
-    confirm_delete: Option<String>,
-    item_editor: Option<ItemEditor>,
-    confirm_delete_item: Option<String>,
     find: FindState,
-    add_picker: Option<AddPicker>,
-    list_picker: Option<String>,
-    tag_editor: Option<TagEditor>,
-    renaming_tag: Option<TagRename>,
-    confirm_delete_tag: Option<String>,
-    season_editor: Option<SeasonEditor>,
-    season_status_picker: Option<String>,
-    confirm_delete_season: Option<String>,
-}
-
-struct Snapshot {
-    lists: Vec<lists::List>,
-    items: Vec<items::Item>,
-    statuses: Vec<statuses::Status>,
-    memberships: Vec<list_items::Membership>,
-    tags: Vec<tags::Tag>,
-    item_tags: Vec<tags::Tagging>,
-    list_tags: Vec<tags::Tagging>,
-    seasons: Vec<seasons::Season>,
-}
-
-fn load(database: &Database) -> CoreResult<Snapshot> {
-    Ok(Snapshot {
-        lists: lists::all(database)?,
-        items: items::all(database)?,
-        statuses: statuses::all(database)?,
-        memberships: list_items::memberships(database)?,
-        tags: tags::all(database)?,
-        item_tags: tags::item_taggings(database)?,
-        list_tags: tags::list_taggings(database)?,
-        seasons: seasons::all_for_every_show(database)?,
-    })
+    library: Library,
+    form: Option<Form>,
+    panels: Panels,
 }
 
 struct NavRow {
@@ -240,7 +207,10 @@ impl Shell {
         secrets: Arc<dyn keys::SecretStore>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let api_keys = keys::ApiKeys::load(secrets.as_ref()).unwrap_or_default();
+        let (api_keys, keys_unread) = match keys::ApiKeys::load(secrets.as_ref()) {
+            Ok(api_keys) => (api_keys, None),
+            Err(error) => (keys::ApiKeys::default(), Some(error.to_string())),
+        };
         let mut shell = Self::new_with_services(
             storage,
             log_path,
@@ -250,6 +220,10 @@ impl Shell {
             cx,
         );
         shell.api_keys = api_keys;
+        if let Some(reason) = &keys_unread {
+            shell.record_now(&format!("Could not read the saved keys: {reason}"));
+        }
+        shell.keys_unread = keys_unread;
         shell.secrets = secrets;
         shell
     }
@@ -280,13 +254,21 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let loading = matches!(&storage, StorageState::Ready(_));
+        let panel = Reveal::new();
         let mut shell = Self {
             covers: cx.new(|_| CoverImages::default()),
             focus_handle: cx.focus_handle(),
             detail_focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle(),
             refocus: None,
-            detail_scroll: ScrollHandle::new(),
+            writes: None,
+            waiting: 0,
+            searches: 0,
+            keys_unread: None,
+            season_rows: panel.nested(),
+            panel,
+            page: Reveal::new(),
+            page_shown: None,
             cursor: None,
             nudge: None,
             moved: None,
@@ -303,16 +285,11 @@ impl Shell {
             layout: settings::Layout::default(),
             settings_error: None,
             keys_saved: None,
-            confirm_remove_keys: false,
             api_keys: keys::ApiKeys::default(),
             secrets: Arc::new(keys::MemoryStore::default()),
             key_inputs: None,
-            lists: Vec::new(),
-            items: Vec::new(),
-            item_index: HashMap::new(),
             viewport: Viewport::default(),
             transfer: None,
-            pending_restore: None,
             damaged_library: None,
             editing: false,
             pick: PickState::default(),
@@ -323,12 +300,6 @@ impl Shell {
             followed: None,
             reloads: Reloads::default(),
             batch_failed: false,
-            statuses: Vec::new(),
-            memberships: Vec::new(),
-            tags: Vec::new(),
-            item_tags: Vec::new(),
-            list_tags: Vec::new(),
-            seasons: Vec::new(),
             error: None,
             loading,
             loaded: false,
@@ -338,19 +309,10 @@ impl Shell {
             sort: list_items::Sort::Manual,
             selected: None,
             detail: None,
-            editor: None,
-            confirm_delete: None,
-            item_editor: None,
-            confirm_delete_item: None,
             find: FindState::default(),
-            add_picker: None,
-            list_picker: None,
-            tag_editor: None,
-            renaming_tag: None,
-            confirm_delete_tag: None,
-            season_editor: None,
-            season_status_picker: None,
-            confirm_delete_season: None,
+            library: Library::default(),
+            form: None,
+            panels: Panels::default(),
         };
         shell.load_layout(cx);
         shell.reload(cx);
@@ -369,14 +331,10 @@ impl Shell {
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
-        let task = cx.background_spawn(async move {
-            let database = Database::open(path)?;
-            settings::layout(&database)
-        });
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        self.queued(
+            cx,
+            async move { settings::layout(&Database::open(path)?) },
+            |this, result, cx| {
                 match result {
                     Ok(layout) => this.layout = layout,
                     Err(error) => {
@@ -384,9 +342,8 @@ impl Shell {
                     }
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn show(&mut self, screen: Screen) {
@@ -398,30 +355,13 @@ impl Shell {
         self.clear_find();
     }
 
-    fn has_inline_panel(&self) -> bool {
-        self.add_picker.is_some()
-            || self.list_picker.is_some()
-            || self.tag_editor.is_some()
-            || self.renaming_tag.is_some()
-            || self.confirm_delete_tag.is_some()
-            || self.season_editor.is_some()
-            || self.season_status_picker.is_some()
-            || self.confirm_delete_season.is_some()
-    }
-
-    fn has_editor(&self) -> bool {
-        self.editor.is_some()
-            || self.confirm_delete.is_some()
-            || self.item_editor.is_some()
-            || self.confirm_delete_item.is_some()
-            || self.pending_restore.is_some()
-    }
-
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_inline_panel() {
+        if self.panels.is_open() {
             self.close_inline_panels();
             self.focus_after_panel(window, cx);
-        } else if self.has_editor() {
+        } else if matches!(self.form, Some(Form::DeleteItem { .. })) {
+            self.cancel_delete_item(cx);
+        } else if self.form.is_some() {
             self.close_editors();
             self.focus_handle.focus(window, cx);
         } else if self.dismiss_search(window, cx) {
@@ -438,15 +378,9 @@ impl Shell {
 
     fn index_items(&mut self, cx: &mut Context<Self>) {
         self.today = dates::today();
-        self.item_index = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| (item.id.clone(), index))
-            .collect();
-        let known = &self.item_index;
-        self.row_focus.retain(|id, _| known.contains_key(id));
-        for item in &self.items {
+        let library = &self.library;
+        self.row_focus.retain(|id, _| library.item(id).is_some());
+        for item in &self.library.items {
             if !self.row_focus.contains_key(&item.id) {
                 self.row_focus.insert(
                     item.id.clone(),
@@ -454,10 +388,6 @@ impl Shell {
                 );
             }
         }
-    }
-
-    fn item(&self, id: &str) -> Option<&items::Item> {
-        self.items.get(*self.item_index.get(id)?)
     }
 
     fn shown_items(&self) -> Vec<&items::Item> {
@@ -517,20 +447,12 @@ impl Shell {
     }
 
     fn close_editors(&mut self) {
-        self.editor = None;
-        self.confirm_delete = None;
-        self.item_editor = None;
-        self.confirm_delete_item = None;
-        self.pending_restore = None;
+        self.form = None;
         self.close_inline_panels();
     }
 
     fn close_inline_panels(&mut self) {
-        self.add_picker = None;
-        self.list_picker = None;
-        self.tag_editor = None;
-        self.close_tag_panels();
-        self.close_season_panels();
+        self.panels = Panels::default();
     }
 
     fn submit_on_enter(
@@ -554,6 +476,10 @@ impl Shell {
     fn dismiss_error(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         cx.notify();
+    }
+
+    fn record_now(&self, message: &str) {
+        crate::startup::record(&self.log_path, message);
     }
 
     fn record(&self, message: &str, cx: &mut Context<Self>) {
@@ -588,14 +514,14 @@ impl Shell {
 
     fn reload_after<F>(&mut self, cx: &mut Context<Self>, work: F)
     where
-        F: Future<Output = CoreResult<Snapshot>> + Send + 'static,
+        F: Future<Output = CoreResult<Library>> + Send + 'static,
     {
         self.run_and_load(WRITING, None, cx, work);
     }
 
     fn save_draft<F>(&mut self, draft: Draft, cx: &mut Context<Self>, work: F)
     where
-        F: Future<Output = CoreResult<Snapshot>> + Send + 'static,
+        F: Future<Output = CoreResult<Library>> + Send + 'static,
     {
         self.run_and_load(WRITING, Some(draft), cx, work);
     }
@@ -607,92 +533,79 @@ impl Shell {
         cx: &mut Context<Self>,
         work: F,
     ) where
-        F: Future<Output = CoreResult<Snapshot>> + Send + 'static,
+        F: Future<Output = CoreResult<Library>> + Send + 'static,
     {
         self.reloads.begin();
-        let task = cx.background_spawn(work);
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.loading = false;
-                let arrival = this.reloads.finish();
-                if let Err(error) = &result {
-                    let message = format!("{failure}: {error}");
-                    this.record(&message, cx);
-                    this.error = Some(message);
-                    this.batch_failed = true;
-                    if let Some(draft) = draft {
-                        this.give_back(draft, cx);
-                    }
+        self.queued(cx, work, move |this, result, cx| {
+            this.loading = false;
+            let arrival = this.reloads.finish();
+            if let Err(error) = &result {
+                let message = format!("{failure}: {error}");
+                this.record(&message, cx);
+                this.error = Some(message);
+                this.batch_failed = true;
+                if let Some(draft) = draft {
+                    this.give_back(draft, cx);
                 }
-                match (arrival, result) {
-                    (Arrival::LoadAgain, _) => this.reload(cx),
-                    (Arrival::Apply, Ok(snapshot)) => {
-                        if let Some(id) = this.selected.clone()
-                            && !snapshot.lists.iter().any(|list| list.id == id)
-                        {
-                            this.selected = None;
-                            this.close_editors();
-                        }
-                        if let Some(id) = this.detail.clone()
-                            && !snapshot.items.iter().any(|item| item.id == id)
-                        {
-                            this.detail = None;
-                        }
-                        this.lists = snapshot.lists;
-                        this.items = snapshot.items;
-                        this.statuses = snapshot.statuses;
-                        this.memberships = snapshot.memberships;
-                        this.tags = snapshot.tags;
-                        this.item_tags = snapshot.item_tags;
-                        this.list_tags = snapshot.list_tags;
-                        this.seasons = snapshot.seasons;
-                        this.forget_missing_tags();
-                        this.loaded = true;
-                        this.index_items(cx);
-                        this.reveal_moved();
-                        if !std::mem::take(&mut this.batch_failed) {
-                            this.error = None;
-                        }
-                        this.start_metadata_refresh(cx);
+            }
+            match (arrival, result) {
+                (Arrival::LoadAgain, _) => this.reload(cx),
+                (Arrival::Apply, Ok(snapshot)) => {
+                    if let Some(id) = this.selected.clone()
+                        && !snapshot.lists.iter().any(|list| list.id == id)
+                    {
+                        this.selected = None;
+                        this.close_editors();
                     }
-                    (Arrival::Apply, Err(_)) => this.batch_failed = false,
-                    (Arrival::Wait, _) => {}
+                    if let Some(id) = this.detail.clone()
+                        && !snapshot.items.iter().any(|item| item.id == id)
+                    {
+                        this.detail = None;
+                    }
+                    this.library = snapshot;
+                    this.forget_missing_tags();
+                    this.loaded = true;
+                    this.index_items(cx);
+                    this.reveal_moved();
+                    if !std::mem::take(&mut this.batch_failed) {
+                        this.error = None;
+                    }
+                    this.start_metadata_refresh(cx);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                (Arrival::Apply, Err(_)) => this.batch_failed = false,
+                (Arrival::Wait, _) => {}
+            }
+            cx.notify();
+        });
     }
 
     fn selected_list(&self) -> Option<&lists::List> {
         let id = self.selected.as_deref()?;
-        self.lists.iter().find(|list| list.id == id)
+        self.library.lists.iter().find(|list| list.id == id)
     }
 
     fn shelved(&self, shelf: Shelf) -> Vec<&items::Item> {
         let mut shelved = library::shelve(
-            &self.items,
-            &self.statuses,
+            &self.library.items,
+            &self.library.statuses,
             shelf,
             self.kind_filter,
             &self.today,
         );
-        self.find.filter.keep(&mut shelved, &self.item_tags);
+        self.find.filter.keep(&mut shelved, &self.library.item_tags);
         library::sort_items(&mut shelved, self.find.sort);
         shelved
     }
 
     fn shelf_count(&self, shelf: Shelf) -> usize {
-        library::shelve(&self.items, &self.statuses, shelf, None, &self.today).len()
-    }
-
-    fn list_count(&self, list_id: &str) -> usize {
-        self.memberships
-            .iter()
-            .filter(|membership| membership.list_id == list_id)
-            .count()
+        library::shelve(
+            &self.library.items,
+            &self.library.statuses,
+            shelf,
+            None,
+            &self.today,
+        )
+        .len()
     }
 
     fn load_failed(&self) -> bool {
@@ -704,15 +617,17 @@ impl Shell {
             StorageState::Failed(message) => self.storage_failed_element(message, palette, cx),
             StorageState::Ready(_) if self.loading => Self::loading_element(palette),
             StorageState::Ready(_) => match self.screen {
-                Screen::About => self.about_element(palette),
-                Screen::Settings => match &self.pending_restore {
-                    Some(pending) => self.confirm_restore_element(pending, palette, cx),
-                    None => self.settings_element(palette, cx),
+                Screen::About => self.about_element(palette, cx),
+                Screen::Settings => match &self.form {
+                    Some(Form::Restore(pending)) => {
+                        self.confirm_restore_element(pending, palette, cx)
+                    }
+                    _ => self.settings_element(palette, cx),
                 },
                 Screen::Library | Screen::Pick if self.load_failed() => {
                     self.load_failed_element(palette, cx)
                 }
-                Screen::Pick if !self.has_editor() => self.pick_element(palette, cx),
+                Screen::Pick if !self.form.is_some() => self.pick_element(palette, cx),
                 Screen::Library | Screen::Pick => self.library_element(palette, cx),
             },
         }
@@ -776,21 +691,15 @@ impl Shell {
     }
 
     fn library_element(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        if self.editor.is_some() {
-            self.editor_element(palette, cx)
-        } else if let Some(id) = &self.confirm_delete {
-            self.delete_list_element(id, palette, cx)
-        } else if self.item_editor.is_some() {
-            self.item_editor_element(palette, cx)
-        } else if let Some(id) = &self.confirm_delete_item {
-            self.delete_item_element(id, palette, cx)
-        } else if self.selected.is_some() {
-            match self.selected_list() {
+        match &self.form {
+            Some(Form::List(editor)) => self.editor_element(editor, palette, cx),
+            Some(Form::DeleteList(id)) => self.delete_list_element(id, palette, cx),
+            Some(Form::Item(editor)) => self.item_editor_element(editor, palette, cx),
+            Some(Form::DeleteItem { id, .. }) => self.delete_item_element(id, palette, cx),
+            Some(Form::Restore(_)) | None => match self.selected_list() {
                 Some(list) => self.list_panel(list, palette, cx),
-                None => self.empty_element(palette, cx),
-            }
-        } else {
-            self.shelf_element(palette, cx)
+                None => self.shelf_element(palette, cx),
+            },
         }
     }
 
@@ -1134,6 +1043,7 @@ impl Shell {
         ));
 
         let list_rows: Vec<AnyElement> = self
+            .library
             .lists
             .iter()
             .map(|list| {
@@ -1143,7 +1053,7 @@ impl Shell {
                         id: format!("list-button-{}", list.id),
                         icon: IconName::Inbox,
                         label: list.name.clone(),
-                        count: Some(self.list_count(&list.id)),
+                        count: Some(self.library.list_count(&list.id)),
                         selected: self.selected.as_deref() == Some(list.id.as_str()),
                     },
                     shows_labels,
@@ -1218,23 +1128,6 @@ impl Shell {
             .border_color(rgb(palette.line))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .child(img(BRAND_ICON.clone()).size(px(BRAND_SIZE)).flex_none())
-                    .when(shows_labels, |brand| {
-                        brand.child(
-                            div()
-                                .font_family(DISPLAY_FONT)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_base()
-                                .child("Loregalia"),
-                        )
-                    }),
-            )
-            .child(
-                div()
                     .id("library-nav")
                     .role(Role::List)
                     .test_support()
@@ -1277,6 +1170,8 @@ impl Shell {
                                     .flex()
                                     .flex_col()
                                     .gap_0p5()
+                                    .p_1()
+                                    .mx(px(-4.0))
                                     .when(!shows_labels, |lists| lists.items_center())
                                     .children(list_rows),
                             ),
@@ -1287,6 +1182,27 @@ impl Shell {
     }
 }
 
+impl Shell {
+    fn title_bar(palette: &Palette) -> TitleBar {
+        TitleBar::new()
+            .bg(rgb(palette.surface))
+            .border_color(rgb(palette.line))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(img(BRAND_ICON.clone()).size(px(BRAND_SIZE)).flex_none())
+                    .child(
+                        div()
+                            .font_family(DISPLAY_FONT)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Loregalia"),
+                    ),
+            )
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_search(window, cx);
@@ -1294,13 +1210,13 @@ impl Render for Shell {
         self.window_width = f32::from(window.viewport_size().width);
         self.keep_place();
         self.follow_focus(window);
-        if let Some(handle) = self.refocus.take() {
-            handle.focus(window, cx);
-        }
-        let editing = self.has_editor();
+        let editing = self.form.is_some();
         let left_form = std::mem::replace(&mut self.editing, editing) && !editing;
         if left_form {
             self.focus_handle.focus(window, cx);
+        }
+        if let Some(handle) = self.refocus.take() {
+            handle.focus(window, cx);
         }
         self.rescue_focus(window, cx);
         let palette = *cx.global::<Palette>();
@@ -1310,13 +1226,18 @@ impl Render for Shell {
         let docked = detail_docks(window_width);
         let show_header = matches!(&self.storage, StorageState::Ready(_))
             && self.screen == Screen::Library
-            && !self.has_editor()
+            && !self.form.is_some()
             && !self.load_failed();
         let content_width = if show_header {
             CONTENT_WIDTH
         } else {
             PAGE_WIDTH
         };
+        let page_shown = (!show_header).then_some((self.screen, editing));
+        if page_shown != self.page_shown {
+            self.page_shown = page_shown;
+            self.page.to_top();
+        }
         let sidebar = self.sidebar_element(width, shows_labels, &palette, cx);
         let header = show_header.then(|| self.header_element(&palette, cx));
         let main_element = self.main_element(&palette, cx);
@@ -1329,53 +1250,65 @@ impl Render for Shell {
         div()
             .image_cache(self.covers.clone())
             .id("shell")
-            .key_context(SHELL_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(Self::focus_search))
-            .relative()
             .size_full()
             .flex()
+            .flex_col()
             .bg(rgb(palette.bg))
             .text_color(rgb(palette.content))
             .text_sm()
-            .child(sidebar)
+            .child(Self::title_bar(&palette))
             .child(
                 div()
+                    .key_context(SHELL_CONTEXT)
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(Self::dismiss))
+                    .on_action(cx.listener(Self::focus_search))
+                    .relative()
                     .flex_1()
-                    .h_full()
+                    .min_h_0()
+                    .w_full()
                     .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .children(banner)
-                    .children(header)
+                    .child(sidebar)
                     .child(
                         div()
-                            .id(if show_header {
-                                "main-scroll"
-                            } else {
-                                "page-scroll"
-                            })
-                            .test_support()
-                            .when(show_header, |scroll| {
-                                scroll.track_scroll(&self.viewport.scroll)
-                            })
                             .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px_8()
-                            .pb_6()
-                            .when(!show_header, |scroll| scroll.pt_8())
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .children(banner)
+                            .children(header)
                             .child(
                                 div()
-                                    .w_full()
-                                    .max_w(px(content_width))
-                                    .when(show_header, |content| content.mx_auto())
-                                    .child(main_element),
+                                    .id(if show_header {
+                                        "main-scroll"
+                                    } else {
+                                        "page-scroll"
+                                    })
+                                    .test_support()
+                                    .track_scroll(if show_header {
+                                        &self.viewport.scroll
+                                    } else {
+                                        &self.page.scroll
+                                    })
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .px_8()
+                                    .pb_6()
+                                    .when(!show_header, |scroll| scroll.pt_6())
+                                    .child(
+                                        div().w_full().max_w(px(CONTENT_WIDTH)).mx_auto().child(
+                                            div()
+                                                .w_full()
+                                                .max_w(px(content_width))
+                                                .child(main_element),
+                                        ),
+                                    ),
                             ),
-                    ),
+                    )
+                    .children(detail),
             )
-            .children(detail)
     }
 }
 

@@ -4648,6 +4648,7 @@ fn saving_keys_puts_them_in_the_key_store_and_not_in_a_file(cx: &mut TestAppCont
     .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        scroll_down(window, cx, "page-scroll");
         window.click("tmdb-key-input", cx);
     })
     .unwrap();
@@ -4708,6 +4709,7 @@ fn removing_keys_clears_the_key_store(cx: &mut TestAppContext) {
     .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        scroll_down(window, cx, "page-scroll");
         assert!(window.find("remove-keys").visible());
         window.click("remove-keys", cx);
         window.render_frame(cx);
@@ -4929,6 +4931,7 @@ fn about_offers_an_optional_ko_fi_link(cx: &mut TestAppContext) {
         window.click("about-button", cx);
         window.render_frame(cx);
 
+        scroll_down(window, cx, "page-scroll");
         let support = window.find("about-support");
         assert!(support.visible());
         assert_eq!(support.role(), Some(Role::Region));
@@ -5716,6 +5719,7 @@ fn details_fill_in_and_show_in_the_panel(cx: &mut TestAppContext) {
             window.find(format!("detail-source-{}", show.id)).label(),
             Some("https://www.tvmaze.com/shows/42")
         );
+        scroll_down(window, cx, "detail-scroll");
         assert!(window.find(format!("detail-license-{}", show.id)).visible());
     })
     .unwrap();
@@ -7080,6 +7084,15 @@ fn choose_backup(
     Ok(asked)
 }
 
+fn scroll_down(window: &mut Window, cx: &mut gpui_kit::App, id: &'static str) {
+    window.scroll(
+        id,
+        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-2_000.0))),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) -> Result<()> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -8243,4 +8256,461 @@ fn without_a_working_database_nothing_is_asked(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+fn open_as_the_app_does(cx: &mut TestAppContext, path: &Path) -> Result<AnyWindowHandle> {
+    let storage = StorageState::Ready(path.to_path_buf());
+    let handle = cx.update(|cx| {
+        loregalia_app::init(cx, settings::Theme::Dark);
+        loregalia_app::use_cover_cache(&storage, cx);
+        let options = loregalia_app::window_options(None, cx);
+        let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
+            let shell = cx.new(|cx| {
+                let secrets = memory_secrets();
+                offline(Shell::new(
+                    storage,
+                    None,
+                    settings::Theme::Dark,
+                    secrets,
+                    cx,
+                ))
+            });
+            shell.update(cx, |shell, cx| shell.follow_system_theme(window, cx));
+            loregalia_app::finish_before_closing(&shell, window, cx);
+            shell
+        })?;
+
+        Result::<AnyWindowHandle>::Ok(window)
+    })?;
+    cx.run_until_parked();
+
+    Ok(handle)
+}
+
+fn close_window(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
+    gpui_kit::VisualTestContext::from_window(handle, cx).simulate_close()
+}
+
+#[gpui_kit::test]
+fn closing_right_after_a_change_saves_it_and_the_window_place(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_as_the_app_does(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-status-{}-movie-done", item.id), cx);
+    })
+    .unwrap();
+
+    assert!(!close_window(cx, handle));
+    assert_eq!(cx.windows().len(), 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+
+    assert!(cx.windows().is_empty());
+    let database = Database::open(&path).unwrap();
+    let saved = items::get(&database, &item.id).unwrap().unwrap();
+    assert_eq!(saved.status_id, "movie-done");
+    let placement = loregalia_core::window::placement(&database).unwrap();
+    assert!(placement.is_some());
+}
+
+#[gpui_kit::test]
+fn a_window_closes_even_when_nothing_can_be_saved(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_as_the_app_does(cx, &path).unwrap();
+    break_database(&path).unwrap();
+
+    close_window(cx, handle);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_last_of_several_quick_choices_wins(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+        for status in ["done", "active", "paused", "planned", "dropped"] {
+            window.click(format!("item-status-{}-movie-{status}", item.id), cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let saved = items::get(&Database::open(&path).unwrap(), &item.id).unwrap();
+    assert_eq!(saved.unwrap().status_id, "movie-dropped");
+}
+
+#[gpui_kit::test]
+fn results_of_a_cancelled_search_never_reach_the_next_form(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let search: MetadataSearch = Arc::new(|_, query| {
+        Ok(vec![Candidate {
+            external_id: if query == "dune" { "1" } else { "2" }.to_owned(),
+            ..found_movie()
+        }])
+    });
+    let handle = open_shell_with_search(
+        cx,
+        size(px(1280.0), px(800.0)),
+        StorageState::Ready(path),
+        None,
+        search,
+    )
+    .unwrap();
+    cx.run_until_parked();
+    for query in ["dune", "arrival"] {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("add-item", cx);
+            window.render_frame(cx);
+            window.input(query, cx);
+            window.press("enter", cx);
+            if query == "dune" {
+                window.press("escape", cx);
+            }
+        })
+        .unwrap();
+    }
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("search-result-tmdb-2").visible());
+        assert!(window.try_find("search-result-tmdb-1").is_none());
+    })
+    .unwrap();
+}
+
+struct UnreadableStore(keys::MemoryStore);
+
+impl keys::SecretStore for UnreadableStore {
+    fn read(&self, _name: &str) -> CoreResult<Option<String>> {
+        Err(Error::SecretStore("locked".to_owned()))
+    }
+
+    fn write(&self, name: &str, secret: &str) -> CoreResult<()> {
+        self.0.write(name, secret)
+    }
+
+    fn erase(&self, name: &str) -> CoreResult<()> {
+        self.0.erase(name)
+    }
+}
+
+#[gpui_kit::test]
+fn keys_that_could_not_be_read_are_explained_and_never_erased(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let store = Arc::new(UnreadableStore(keys::MemoryStore::default()));
+    keys::SecretStore::write(store.as_ref(), "igdb_client_id", "kept").unwrap();
+    let handle = open_shell_with_secrets(cx, StorageState::Ready(path), store.clone()).unwrap();
+    cx.run_until_parked();
+    click(cx, handle, "settings-button").unwrap();
+    assert!(
+        label_of(cx, handle, "keys-unread")
+            .unwrap()
+            .contains("locked")
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        scroll_down(window, cx, "page-scroll");
+    })
+    .unwrap();
+    click(cx, handle, "tmdb-key-input").unwrap();
+    cx.simulate_input(handle, "new-token");
+    click(cx, handle, "save-keys").unwrap();
+
+    let stored = keys::ApiKeys::load(&store.0).unwrap();
+    assert_eq!(stored.tmdb_token.as_deref(), Some("new-token"));
+    assert_eq!(stored.igdb_client_id.as_deref(), Some("kept"));
+}
+
+#[gpui_kit::test]
+fn a_wrong_year_says_what_to_type(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let handle = open_library(cx, &path).unwrap();
+    click(cx, handle, "add-item").unwrap();
+    click(cx, handle, "item-title-input").unwrap();
+    cx.simulate_input(handle, "Dune");
+    click(cx, handle, "item-year-input").unwrap();
+    cx.simulate_input(handle, "20211");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("item-year-invalid").role(), Some(Role::Alert));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.find("item-editor").visible());
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("item-year-invalid").is_none());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let stored = items::all(&Database::open(&path).unwrap()).unwrap();
+    assert_eq!(stored[0].release_year, Some(2021));
+}
+
+#[gpui_kit::test]
+fn only_hand_typed_items_can_change_kind_and_lost_seasons_are_announced(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let typed = seed_item(&path, MediaKind::Show, "Dark", None).unwrap();
+    seed_season(&path, &typed.id, 1).unwrap();
+    let found = seed_cover_item(&path, "Severance").unwrap();
+    let handle = open_library(cx, &path).unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", found.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-edit-{}", found.id), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("item-kind-fixed").label(),
+            Some("Show from TVmaze")
+        );
+        assert!(window.try_find("item-kind-movie").is_none());
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        window.click(format!("item-row-{}", typed.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-edit-{}", typed.id), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("item-kind-seasons").is_none());
+        window.click("item-kind-movie", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("item-kind-seasons").label(),
+            Some("Saving deletes its 1 season")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn cancelling_a_delete_returns_to_the_same_details(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+        for leave in ["enter", "escape"] {
+            window.click(format!("item-delete-{}", item.id), cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("cancel-item-delete").focused(), Some(true));
+            window.press(leave, cx);
+            window.render_frame(cx);
+            assert!(window.try_find("item-delete-confirmation").is_none());
+            assert_eq!(window.find("detail-title").label(), Some("Dune"));
+            assert_eq!(window.find("detail-panel").focused(), Some(true));
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn every_page_opens_at_its_top(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let handle = open_library(cx, &path).unwrap();
+    click(cx, handle, "settings-button").unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let top = window.find("form-heading").bounds().origin.y;
+        scroll_down(window, cx, "page-scroll");
+        assert!(window.find("form-heading").bounds().origin.y < top);
+        window.click("about-button", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let heading = window.find("form-heading");
+        assert_eq!(heading.label(), Some("About Loregalia"));
+        assert_eq!(heading.bounds().origin.y, top);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn tabbing_through_the_details_keeps_the_focused_control_in_view(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let show = seed_item(&path, MediaKind::Show, "Dark", None).unwrap();
+    for number in 1..=6 {
+        seed_season(&path, &show.id, number).unwrap();
+    }
+    let handle = open_shell(
+        cx,
+        size(px(1280.0), px(600.0)),
+        StorageState::Ready(path),
+        None,
+    )
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", show.id), cx);
+        window.render_frame(cx);
+        let delete = format!("item-delete-{}", show.id);
+        assert!(tab_to(window, cx, &delete) < 60);
+        window.render_frame(cx);
+
+        let view = window.find("detail-scroll").bounds();
+        let button = window.find(delete).bounds();
+        assert!(button.bottom() <= view.bottom(), "{button:?} in {view:?}");
+        assert!(button.top() >= view.top());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn shortcuts_work_after_the_focused_button_is_gone(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let show = seed_item(&path, MediaKind::Show, "Dark", None).unwrap();
+    let season = seed_season(&path, &show.id, 1).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", show.id), cx);
+        window.render_frame(cx);
+        assert!(tab_to(window, cx, &format!("season-status-{}", season.id)) < 60);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let watched = format!("season-set-status-{}-show-done", season.id);
+        assert!(tab_to(window, cx, &watched) < 20);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-f", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("library-search").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn tabbing_through_many_seasons_keeps_each_one_in_view(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let show = seed_item(&path, MediaKind::Show, "Dark", None).unwrap();
+    let seasons: Vec<seasons::Season> = (1..=25)
+        .map(|number| seed_season(&path, &show.id, number).unwrap())
+        .collect();
+    let handle = open_library(cx, &path).unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", show.id), cx);
+        window.render_frame(cx);
+        for season in [&seasons[2], &seasons[14], &seasons[24]] {
+            let id = format!("season-delete-{}", season.id);
+            assert!(tab_to(window, cx, &id) < 60);
+            window.render_frame(cx);
+            let view = window.find("detail-scroll").bounds();
+            let button = window.find(id).bounds();
+            assert!(button.top() >= view.top(), "{button:?} in {view:?}");
+            assert!(button.bottom() <= view.bottom(), "{button:?} in {view:?}");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn pressing_the_title_bar_keeps_the_text_field_focused(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let handle = open_library(cx, &path).unwrap();
+    click(cx, handle, "add-item").unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("metadata-search-input").focused(), Some(true));
+        window.click("title-bar", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("metadata-search-input").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_far_year_from_a_source_does_not_block_other_edits(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "100 Years", Some(2115)).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-edit-{}", item.id), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("item-year-invalid").is_none());
+    })
+    .unwrap();
+    cx.simulate_input(handle, "One Hundred Years");
+    click(cx, handle, "save-item").unwrap();
+
+    assert_eq!(stored_titles(&path).unwrap(), ["One Hundred Years"]);
+}
+
+#[gpui_kit::test]
+fn a_change_made_after_closing_started_is_saved_too(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_as_the_app_does(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    close_window(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("item-status-{}-movie-done", item.id), cx);
+    })
+    .unwrap();
+    for _ in 0..10 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+
+    assert!(cx.windows().is_empty());
+    let saved = items::get(&Database::open(&path).unwrap(), &item.id).unwrap();
+    assert_eq!(saved.unwrap().status_id, "movie-done");
 }

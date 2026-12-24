@@ -6,6 +6,7 @@ use gpui_kit::{AnyElement, Context, PathPromptOptions, Role, TestSupportExt, div
 use loregalia_core::restore::{self, Contents};
 
 use super::export_view::{TransferStatus, counted};
+use super::open::Form;
 use super::widgets::Confirmation;
 use super::{Screen, Shell};
 use crate::startup::StorageState;
@@ -94,7 +95,10 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.transfer = None;
                 match found {
-                    Ok(pending) if this.can_confirm_restore() => this.pending_restore = pending,
+                    Ok(pending) if this.can_confirm_restore() => {
+                        this.refocus = pending.is_some().then(|| this.confirm_focus.clone());
+                        this.form = pending.map(Form::Restore);
+                    }
                     Ok(_) => {}
                     Err(message) => this.restore_failed(message, cx),
                 }
@@ -110,12 +114,13 @@ impl Shell {
     }
 
     fn cancel_restore(&mut self, cx: &mut Context<Self>) {
-        self.pending_restore = None;
+        self.form = None;
         cx.notify();
     }
 
     fn confirm_restore(&mut self, cx: &mut Context<Self>) {
-        let (Some(library), Some(pending)) = (self.restore_target(), self.pending_restore.take())
+        let (Some(library), Some(Form::Restore(pending))) =
+            (self.restore_target(), self.form.take())
         else {
             return;
         };
@@ -123,12 +128,11 @@ impl Shell {
         cx.notify();
 
         let backup = pending.backup;
-        cx.spawn(async move |this, cx| {
-            let chosen = backup.clone();
-            let outcome = cx
-                .background_spawn(async move { restore::restore(&library, &chosen) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
+        let chosen = backup.clone();
+        self.queued(
+            cx,
+            async move { restore::restore(&library, &chosen) },
+            move |this, outcome, cx| {
                 match outcome {
                     Ok(restored) => {
                         let kept = restored.previous.display().to_string();
@@ -151,9 +155,8 @@ impl Shell {
                     }
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     pub(super) fn restore_button(&self, cx: &mut Context<Self>) -> Button {
@@ -178,8 +181,8 @@ impl Shell {
             .to_string_lossy();
         let found = described(&pending.contents);
         let current = Contents {
-            items: self.items.len(),
-            lists: self.lists.len(),
+            items: self.library.items.len(),
+            lists: self.library.lists.len(),
         };
         let (confirmation, message) = match &self.storage {
             StorageState::Ready(_) => (
@@ -194,7 +197,7 @@ impl Shell {
             }
         };
 
-        Self::confirm_element(
+        self.confirm_element(
             confirmation,
             message,
             Self::cancel_restore,
@@ -210,7 +213,7 @@ impl Shell {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(pending) = &self.pending_restore {
+        if let Some(Form::Restore(pending)) = &self.form {
             return self.confirm_restore_element(pending, palette, cx);
         }
         let restored = matches!(self.transfer, Some(TransferStatus::Done(_)));

@@ -82,13 +82,23 @@ pub(crate) fn get_bytes(url: &str, timeout: Duration, max_bytes: u64) -> Result<
 
 pub(crate) fn post_text(
     url: &str,
-    query: &[(&str, &str)],
     headers: &[(&str, &str)],
     body: &str,
     timeout: Duration,
 ) -> Result<String> {
     with_retry(|| {
-        post(url, query, headers, body, timeout)?
+        let mut request = post(url, timeout);
+        for &(name, value) in headers {
+            request = request.header(name, value);
+        }
+        request.send(body)?.body_mut().read_to_string()
+    })
+}
+
+pub(crate) fn post_form(url: &str, fields: &[(&str, &str)], timeout: Duration) -> Result<String> {
+    with_retry(|| {
+        post(url, timeout)
+            .send_form(fields.iter().copied())?
             .body_mut()
             .read_to_string()
     })
@@ -146,28 +156,13 @@ fn send(
     request.call()
 }
 
-fn post(
-    url: &str,
-    query: &[(&str, &str)],
-    headers: &[(&str, &str)],
-    body: &str,
-    timeout: Duration,
-) -> Outcome<ureq::http::Response<ureq::Body>> {
-    let mut request = AGENT
+fn post(url: &str, timeout: Duration) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+    AGENT
         .post(url)
         .config()
         .timeout_global(Some(timeout))
         .build()
-        .header("User-Agent", USER_AGENT);
-
-    for &(name, value) in headers {
-        request = request.header(name, value);
-    }
-    for &(name, value) in query {
-        request = request.query(name, value);
-    }
-
-    request.send(body)
+        .header("User-Agent", USER_AGENT)
 }
 
 pub(crate) fn classify(error: ureq::Error) -> Error {
@@ -189,8 +184,8 @@ pub(crate) fn status_error(code: u16) -> Error {
 pub(crate) mod test_server {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
     pub(crate) const TEST_TIMEOUT: Duration = Duration::from_millis(250);
@@ -208,21 +203,40 @@ pub(crate) mod test_server {
             .unwrap_or(0)
     }
 
-    fn read_request(stream: &mut TcpStream) {
+    fn read_request(stream: &mut TcpStream) -> String {
         let mut received = Vec::new();
         let mut chunk = [0_u8; 1024];
 
         while let Ok(read) = stream.read(&mut chunk) {
             if read == 0 {
-                return;
+                break;
             }
             received.extend_from_slice(&chunk[..read]);
             if let Some(end) = received.windows(4).position(|window| window == b"\r\n\r\n")
                 && received.len() >= end + 4 + declared_length(&received[..end])
             {
-                return;
+                break;
             }
         }
+
+        String::from_utf8_lossy(&received).into_owned()
+    }
+
+    pub(crate) fn serve_and_record(body: &[u8]) -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        let response = [head.as_bytes(), body].concat();
+        let (sender, receiver) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            let _ = stream.write_all(&response);
+            let _ = sender.send(request);
+        });
+
+        (format!("http://{address}"), receiver)
     }
 
     pub(crate) fn serve(status: &str, body: &[u8]) -> String {
@@ -353,10 +367,7 @@ mod tests {
     #[test]
     fn a_dropped_post_and_a_dropped_cover_are_tried_once_more() {
         let (base, _) = serve_after_dropping(1, b"posted");
-        assert_eq!(
-            post_text(&base, &[], &[], "query", PATIENT).unwrap(),
-            "posted"
-        );
+        assert_eq!(post_text(&base, &[], "query", PATIENT).unwrap(), "posted");
 
         let (base, _) = serve_after_dropping(1, b"cover");
         assert_eq!(get_bytes(&base, PATIENT, 1024).unwrap(), b"cover");
@@ -467,7 +478,7 @@ mod tests {
         let base = serve("200 OK", b"posted");
 
         assert_eq!(
-            post_text(&base, &[], &[("X-Test", "yes")], "query body", TEST_TIMEOUT).unwrap(),
+            post_text(&base, &[("X-Test", "yes")], "query body", TEST_TIMEOUT).unwrap(),
             "posted"
         );
     }
@@ -477,7 +488,7 @@ mod tests {
         let base = serve("401 Unauthorized", b"");
 
         assert!(matches!(
-            post_text(&base, &[], &[], "", TEST_TIMEOUT),
+            post_text(&base, &[], "", TEST_TIMEOUT),
             Err(Error::Unauthorized)
         ));
     }

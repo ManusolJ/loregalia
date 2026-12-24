@@ -9,7 +9,8 @@ const CREATE_TABLE: &str = "CREATE TABLE IF NOT EXISTS cache (
     key TEXT PRIMARY KEY,
     body TEXT NOT NULL,
     expires_at INTEGER NOT NULL
-) STRICT;";
+) STRICT;
+CREATE INDEX IF NOT EXISTS cache_by_expiry ON cache (expires_at);";
 
 pub struct Cache {
     connection: Mutex<Connection>,

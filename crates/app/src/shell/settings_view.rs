@@ -1,16 +1,20 @@
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Selectable, button::Button, button::ButtonVariants};
+use gpui_kit::component::{button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, Role, TestSupportExt, Window, div, px, rgb,
+    AnyElement, AppContext, Context, Entity, Role, TestSupportExt, Window, div, px, rgb,
 };
 use loregalia_core::{Database, keys, settings};
 
 use super::metadata_view::{default_details, default_search};
+use super::widgets::FORM_WIDTH;
 use super::{Screen, Shell};
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
+const KEYS_NOTE: &str = "Enter your own keys to call each source directly and skip the Loregalia \
+     service. IGDB needs both a client ID and a secret. Leave fields empty to use the service. \
+     Keys are kept in Windows Credential Manager, not in a file.";
 const REMOVE_KEYS: &str = "Remove the saved keys?";
 
 pub(super) struct KeyInputs {
@@ -56,7 +60,7 @@ impl Shell {
             self.transfer = None;
         }
         self.keys_saved = None;
-        self.confirm_remove_keys = false;
+        self.panels.remove_keys = false;
         self.key_inputs = Some(KeyInputs::filled(&self.api_keys, window, cx));
         cx.notify();
     }
@@ -77,19 +81,19 @@ impl Shell {
 
     fn ask_to_remove_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keys_saved = None;
-        self.confirm_remove_keys = true;
+        self.panels.remove_keys = true;
         self.confirm_focus.focus(window, cx);
         cx.notify();
     }
 
     fn keep_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_remove_keys = false;
+        self.panels.remove_keys = false;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn remove_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_remove_keys = false;
+        self.panels.remove_keys = false;
         self.focus_handle.focus(window, cx);
         let none = keys::ApiKeys::default();
         self.key_inputs = Some(KeyInputs::filled(&none, window, cx));
@@ -100,28 +104,33 @@ impl Shell {
         self.keys_saved = None;
         let saved = keys.clone();
         let secrets = self.secrets.clone();
-        let task = cx.background_spawn(async move { keys.save(secrets.as_ref()) });
+        let removing = keys == keys::ApiKeys::default();
+        let keep_unread = self.keys_unread.is_some() && !removing;
+        let save = async move {
+            if keep_unread {
+                keys.save_filled(secrets.as_ref())
+            } else {
+                keys.save(secrets.as_ref())
+            }
+        };
 
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => {
-                        this.api_keys = saved;
-                        this.apply_keys();
-                        this.settings_error = None;
-                        this.keys_saved = Some(done);
-                    }
-                    Err(error) => {
-                        let message = format!("Could not save the keys: {error}");
-                        this.record(&message, cx);
-                        this.settings_error = Some(message);
-                    }
+        self.queued(cx, save, move |this, result, cx| {
+            match result {
+                Ok(()) => {
+                    this.api_keys = saved;
+                    this.keys_unread = None;
+                    this.apply_keys();
+                    this.settings_error = None;
+                    this.keys_saved = Some(done);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => {
+                    let message = format!("Could not save the keys: {error}");
+                    this.record(&message, cx);
+                    this.settings_error = Some(message);
+                }
+            }
+            cx.notify();
+        });
 
         cx.notify();
     }
@@ -133,29 +142,19 @@ impl Shell {
     }
 
     fn keys_section(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Metadata keys"),
-            )
-            .child(
-                div()
-                    .max_w(px(520.0))
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(
-                        "Enter your own keys to call each source directly and skip the Loregalia \
-                         service. IGDB needs both a client ID and a secret. Leave fields empty to \
-                         use the service. Keys are kept in Windows Credential Manager, not in a \
-                         file.",
-                    ),
-            );
+        let mut section = Self::card("settings-keys", "Your own metadata keys", palette)
+            .child(Self::note(KEYS_NOTE, palette));
 
+        if let Some(reason) = &self.keys_unread {
+            section = section.child(Self::field_message(
+                "keys-unread",
+                format!(
+                    "The saved keys could not be read: {reason}. Saving here adds to them and \
+                     removes none."
+                ),
+                palette,
+            ));
+        }
         if let Some(inputs) = &self.key_inputs {
             section = section
                 .child(Self::labelled(
@@ -198,7 +197,7 @@ impl Shell {
     }
 
     fn key_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.confirm_remove_keys {
+        if self.panels.remove_keys {
             return div()
                 .id("remove-keys-confirmation")
                 .role(Role::Alert)
@@ -250,93 +249,69 @@ impl Shell {
             return;
         };
 
-        let task = cx.background_spawn(async move {
-            let database = Database::open(path)?;
-            settings::set_theme(&database, theme)
-        });
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        self.queued(
+            cx,
+            async move { settings::set_theme(&Database::open(path)?, theme) },
+            |this, result, cx| {
                 if let Err(error) = result {
                     let message = format!("Could not save the theme: {error}");
                     this.record(&message, cx);
                     this.settings_error = Some(message);
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
 
         cx.notify();
     }
 
+    fn theme_section(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        Self::card("settings-theme", "Theme", palette)
+            .child(Self::note(
+                "Follow the system theme, or keep a fixed one.",
+                palette,
+            ))
+            .child(div().flex().child(Self::segmented(
+                settings::Theme::ALL.map(|theme| {
+                    let id = format!("theme-{}", theme.key());
+                    Self::segment(id, self.theme == theme, palette)
+                        .label(theme.label())
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_theme(theme, cx)))
+                }),
+                palette,
+            )))
+            .into_any_element()
+    }
+
     pub(super) fn settings_element(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        div()
+        let error = self
+            .settings_error
+            .as_ref()
+            .map(|message| Self::field_message("settings-error", message.clone(), palette));
+        let heading = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(Self::form_heading("Settings"))
+            .children(error)
+            .into_any_element();
+        let sections = vec![
+            heading,
+            self.theme_section(palette, cx),
+            self.export_section(palette, cx),
+            self.updates_section(palette, cx),
+            self.keys_section(palette, cx),
+        ];
+
+        self.page
+            .column(sections, cx)
+            .gap_6()
             .id("settings-screen")
             .role(Role::Region)
             .test_support()
             .aria_label(format!("Settings, {} theme", self.theme.label()))
-            .flex()
-            .flex_col()
-            .gap_6()
             .w_full()
-            .h_full()
-            .max_w(px(640.0))
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Settings"),
-            )
-            .children(self.settings_error.as_ref().map(|message| {
-                div()
-                    .id("settings-error")
-                    .role(Role::Alert)
-                    .test_support()
-                    .aria_label(message.clone())
-                    .text_color(rgb(palette.danger))
-                    .text_xs()
-                    .child(message.clone())
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Theme"),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(520.0))
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child("Follow the system theme, or keep a fixed one."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .children(settings::Theme::ALL.map(|theme| {
-                                Button::new(format!("theme-{}", theme.key()))
-                                    .label(theme.label())
-                                    .selected(self.theme == theme)
-                                    .toggled(self.theme == theme)
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.set_theme(theme, cx)
-                                        }),
-                                    )
-                            })),
-                    ),
-            )
-            .child(self.export_section(palette, cx))
-            .child(self.keys_section(palette, cx))
-            .child(self.updates_section(palette, cx))
+            .max_w(px(FORM_WIDTH))
             .into_any_element()
     }
 }

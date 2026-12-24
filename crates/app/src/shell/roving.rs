@@ -1,6 +1,7 @@
 use gpui_kit::{Context, Window};
 use loregalia_core::items;
 
+use super::open::Form;
 use super::{Screen, Shell};
 
 #[derive(Clone, Copy)]
@@ -87,7 +88,7 @@ impl Shell {
     }
 
     fn draws_item(&self, id: &str) -> bool {
-        !self.has_editor()
+        !self.form.is_some()
             && match self.screen {
                 Screen::Library => self.shown_items().iter().any(|item| item.id == id),
                 Screen::Pick => self.pick.shows(id),
@@ -98,9 +99,15 @@ impl Shell {
     pub(super) fn rescue_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let draws_detail =
             matches!(self.screen, Screen::Library | Screen::Pick) && self.detail_item().is_some();
-        let asks = self.confirm_remove_keys || self.confirm_delete_season.is_some();
+        let asks = self.panels.asks() || self.form.as_ref().is_some_and(Form::asks);
+        let in_panel = self.panel.is_focused(window) || self.season_rows.is_focused(window);
+        if in_panel && draws_detail {
+            self.detail_focus.focus(window, cx);
+        }
         let stranded = (self.detail_focus.is_focused(window) && !draws_detail)
             || (self.confirm_focus.is_focused(window) && !asks)
+            || in_panel
+            || self.page.is_focused(window)
             || self
                 .followed
                 .as_deref()
@@ -112,7 +119,7 @@ impl Shell {
     }
 
     pub(super) fn focus_item(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_editor() {
+        if self.form.is_some() {
             return;
         }
         let handle = self.row_focus.get(id).filter(|_| self.draws_item(id));

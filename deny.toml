@@ -1,0 +1,7 @@
+[advisories]
+yanked = "warn"
+unmaintained = "workspace"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -16,6 +16,7 @@ pub enum Error {
     RelayUnavailable,
     SeasonsOnlyForShows,
     DuplicateSeason,
+    KindFromSource,
     InvalidSeasonNumber,
     ConnectionFailed,
     RateLimited,
@@ -82,6 +83,9 @@ impl std::fmt::Display for Error {
                 .write_str("the Loregalia metadata service is unavailable; try again later"),
             Self::SeasonsOnlyForShows => formatter.write_str("seasons belong only to shows"),
             Self::DuplicateSeason => formatter.write_str("the show already has that season"),
+            Self::KindFromSource => {
+                formatter.write_str("the kind comes from the source; add the right match instead")
+            }
             Self::InvalidSeasonNumber => formatter.write_str("a season number cannot be negative"),
             Self::ConnectionFailed => {
                 formatter.write_str("could not connect to the metadata server or it timed out")
@@ -124,6 +128,7 @@ impl std::error::Error for Error {
             | Self::RelayUnavailable
             | Self::SeasonsOnlyForShows
             | Self::DuplicateSeason
+            | Self::KindFromSource
             | Self::InvalidSeasonNumber
             | Self::ConnectionFailed
             | Self::RateLimited

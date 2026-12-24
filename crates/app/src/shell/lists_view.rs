@@ -13,9 +13,11 @@ use gpui_kit::{
 use loregalia_core::{Database, Result as CoreResult, items, library, list_items, lists};
 
 use super::drafts::Draft;
+use super::model::load;
+use super::open::Form;
 use super::tags_view::TagTarget;
 use super::widgets::{Confirmation, Cover, EmptyPanel, FORM_WIDTH, ROW_COVER_WIDTH};
-use super::{Screen, Shell, load};
+use super::{Screen, Shell};
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -66,7 +68,7 @@ impl Shell {
         Self::submit_on_enter(&input, window, cx, |this, _, cx| this.save_editor(cx));
 
         self.show(Screen::Library);
-        self.editor = Some(Editor::Create(input));
+        self.form = Some(Form::List(Editor::Create(input)));
         cx.notify();
     }
 
@@ -89,6 +91,7 @@ impl Shell {
             return;
         };
         let Some(name) = self
+            .library
             .lists
             .iter()
             .find(|list| list.id == id)
@@ -106,13 +109,17 @@ impl Shell {
         Self::submit_on_enter(&input, window, cx, |this, _, cx| this.save_editor(cx));
 
         self.close_inline_panels();
-        self.editor = Some(Editor::Rename { id, input });
+        self.form = Some(Form::List(Editor::Rename { id, input }));
         cx.notify();
     }
 
     pub(super) fn save_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.take() else {
-            return;
+        let editor = match self.form.take() {
+            Some(Form::List(editor)) => editor,
+            other => {
+                self.form = other;
+                return;
+            }
         };
         let (id, input) = match &editor {
             Editor::Create(input) => (None, input),
@@ -120,7 +127,7 @@ impl Shell {
         };
         let name = input.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            self.editor = Some(editor);
+            self.form = Some(Form::List(editor));
             return;
         }
         let StorageState::Ready(path) = self.storage.clone() else {
@@ -142,7 +149,7 @@ impl Shell {
     }
 
     pub(super) fn cancel_editor(&mut self, cx: &mut Context<Self>) {
-        self.editor = None;
+        self.form = None;
         cx.notify();
     }
 
@@ -152,18 +159,18 @@ impl Shell {
         };
 
         self.close_inline_panels();
-        self.confirm_delete = Some(id);
-        self.focus_handle.focus(window, cx);
+        self.form = Some(Form::DeleteList(id));
+        self.confirm_focus.focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn cancel_delete(&mut self, cx: &mut Context<Self>) {
-        self.confirm_delete = None;
+        self.form = None;
         cx.notify();
     }
 
     pub(super) fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.confirm_delete.take() else {
+        let Some(Form::DeleteList(id)) = self.form.take() else {
             return;
         };
         let StorageState::Ready(path) = self.storage.clone() else {
@@ -179,7 +186,8 @@ impl Shell {
     }
 
     fn adding_to(&self, list_id: &str) -> Option<&AddPicker> {
-        self.add_picker
+        self.panels
+            .add_items
             .as_ref()
             .filter(|picker| picker.list_id == list_id)
     }
@@ -197,11 +205,11 @@ impl Shell {
             let focus = input.read(cx).focus_handle(cx);
             focus.focus(window, cx);
             Self::on_text_change(&input, cx, |this, text| {
-                if let Some(picker) = &mut this.add_picker {
+                if let Some(picker) = &mut this.panels.add_items {
                     picker.text = text;
                 }
             });
-            self.add_picker = Some(AddPicker {
+            self.panels.add_items = Some(AddPicker {
                 list_id,
                 input,
                 text: String::new(),
@@ -211,18 +219,12 @@ impl Shell {
     }
 
     pub(super) fn toggle_list_picker(&mut self, item_id: String, cx: &mut Context<Self>) {
-        let open = self.list_picker.as_deref() != Some(item_id.as_str());
+        let open = self.panels.lists_of.as_deref() != Some(item_id.as_str());
         self.close_inline_panels();
         if open {
-            self.list_picker = Some(item_id);
+            self.panels.lists_of = Some(item_id);
         }
         cx.notify();
-    }
-
-    fn holds(&self, list_id: &str, item_id: &str) -> bool {
-        self.memberships
-            .iter()
-            .any(|membership| membership.list_id == list_id && membership.item_id == item_id)
     }
 
     pub(super) fn list_picker_element(
@@ -231,7 +233,7 @@ impl Shell {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.lists.is_empty() {
+        if self.library.lists.is_empty() {
             return div()
                 .id("list-picker-empty")
                 .role(Role::Status)
@@ -249,8 +251,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_1()
-            .children(self.lists.iter().map(|list| {
-                let held = self.holds(&list.id, &item.id);
+            .children(self.library.lists.iter().map(|list| {
+                let held = self.library.holds(&list.id, &item.id);
                 let list_id = list.id.clone();
                 let item_id = item.id.clone();
 
@@ -389,10 +391,12 @@ impl Shell {
         }
     }
 
-    pub(super) fn editor_element(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let Some(editor) = &self.editor else {
-            return self.empty_element(palette, cx);
-        };
+    pub(super) fn editor_element(
+        &self,
+        editor: &Editor,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (title, input) = match editor {
             Editor::Create(input) => ("New list", input),
             Editor::Rename { input, .. } => ("Rename list", input),
@@ -440,17 +444,9 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn items_in_list(&self, list_id: &str) -> Vec<&items::Item> {
-        self.memberships
-            .iter()
-            .filter(|membership| membership.list_id == list_id)
-            .filter_map(|membership| self.item(&membership.item_id))
-            .collect()
-    }
-
     pub(super) fn visible_members(&self, list_id: &str) -> Vec<&items::Item> {
-        let mut members = self.items_in_list(list_id);
-        self.find.filter.keep(&mut members, &self.item_tags);
+        let mut members = self.library.items_in_list(list_id);
+        self.find.filter.keep(&mut members, &self.library.item_tags);
         list_items::sort_items(&mut members, self.sort);
         members
     }
@@ -476,19 +472,21 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let held: HashSet<&str> = self
+            .library
             .memberships
             .iter()
             .filter(|membership| membership.list_id == picker.list_id)
             .map(|membership| membership.item_id.as_str())
             .collect();
         let available: Vec<&items::Item> = self
+            .library
             .items
             .iter()
             .filter(|item| !held.contains(item.id.as_str()))
             .collect();
 
         if available.is_empty() {
-            let message = if self.items.is_empty() {
+            let message = if self.library.items.is_empty() {
                 "Add an item first"
             } else {
                 "Every item is already in this list"
@@ -699,13 +697,13 @@ impl Shell {
         let adding = self
             .adding_to(&list.id)
             .map(|picker| self.add_picker_element(picker, palette, cx));
-        let tag_picker = match &self.tag_editor {
+        let tag_picker = match &self.panels.tags {
             Some(editor) if matches!(&editor.target, TagTarget::List(id) if id == &list.id) => {
                 Some(self.tag_picker_element(editor, palette, cx))
             }
             _ => None,
         };
-        let tags = self.tags_for(&self.list_tags, &list.id);
+        let tags = self.library.tags_for(&self.library.list_tags, &list.id);
 
         div()
             .id("list-panel")
@@ -746,13 +744,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = self
+            .library
             .lists
             .iter()
             .find(|list| list.id == id)
             .map(|list| list.name.as_str())
             .unwrap_or("this list");
 
-        Self::confirm_element(
+        self.confirm_element(
             DELETE_LIST,
             format!("Delete \"{name}\"?"),
             Self::cancel_delete,

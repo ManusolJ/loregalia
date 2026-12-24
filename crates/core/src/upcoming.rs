@@ -151,7 +151,7 @@ fn out(date: &str, today: &str) -> String {
     }
 }
 
-fn year_of(date: &str) -> i32 {
+pub(crate) fn year_of(date: &str) -> i32 {
     date.get(..4)
         .and_then(|year| year.parse().ok())
         .unwrap_or_default()

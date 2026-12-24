@@ -145,7 +145,8 @@ impl ApiGame {
                 .first_release_date
                 .filter(|seconds| *seconds > 0)
                 .and_then(|seconds| u64::try_from(seconds).ok())
-                .map(|seconds| log::timestamp(UNIX_EPOCH + Duration::from_secs(seconds)))
+                .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
+                .map(log::timestamp)
                 .and_then(|date| full_date(Some(&date))),
             next_season: None,
             ended: None,
@@ -335,15 +336,13 @@ fn token_at(
     client_secret: &str,
     timeout: Duration,
 ) -> Result<IgdbToken> {
-    let body = http::post_text(
+    let body = http::post_form(
         base_url,
         &[
             ("client_id", client_id),
             ("client_secret", client_secret),
             ("grant_type", "client_credentials"),
         ],
-        &[],
-        "",
         timeout,
     )?;
     parse_token(&body)
@@ -438,7 +437,6 @@ fn post(
     let authorization = format!("Bearer {token}");
     http::post_text(
         &format!("{base_url}/{path}"),
-        &[],
         &[("Client-ID", client_id), ("Authorization", &authorization)],
         body,
         timeout,
@@ -660,7 +658,7 @@ mod tests {
         assert!(details_clause("1942; fields *").is_err());
         assert!(details_clause("").is_err());
     }
-    use crate::http::test_server::{TEST_TIMEOUT, serve};
+    use crate::http::test_server::{TEST_TIMEOUT, serve, serve_and_record};
     use crate::providers::{Candidate, Source};
 
     fn detailed_game() -> Candidate {
@@ -764,6 +762,29 @@ mod tests {
         let error = token_at(&base, "id", "secret", TEST_TIMEOUT).unwrap_err();
 
         assert!(matches!(error, Error::Unauthorized));
+    }
+
+    #[test]
+    fn the_client_secret_travels_in_the_body_and_not_in_the_address() {
+        let (base, request) = serve_and_record(br#"{"access_token":"t","expires_in":60}"#);
+
+        token_at(&base, "id", "se cret&", TEST_TIMEOUT).unwrap();
+
+        let request = request.recv().unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(!head.contains("cret"), "{head}");
+        assert!(body.contains("client_id=id"), "{body}");
+        assert!(body.contains("grant_type=client_credentials"), "{body}");
+        assert!(body.contains("client_secret=se"), "{body}");
+    }
+
+    #[test]
+    fn a_release_date_out_of_range_is_dropped() {
+        let body = r#"[{"id":1,"name":"X","first_release_date":9223372036854775807}]"#;
+
+        let found = parse_details(body).unwrap();
+
+        assert_eq!(found.details.unwrap().release_date, None);
     }
 
     #[test]

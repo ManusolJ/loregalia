@@ -19,6 +19,7 @@ pub struct Palette {
     pub line_strong: u32,
     pub accent: u32,
     pub on_accent: u32,
+    pub focus: u32,
     pub danger: u32,
     pub on_danger: u32,
     pub status_planned: u32,
@@ -41,6 +42,7 @@ pub const DARK: Palette = Palette {
     line_strong: 0x6e7391,
     accent: 0xf0a742,
     on_accent: 0x241503,
+    focus: 0xf0a742,
     danger: 0xff7a8a,
     on_danger: 0x241503,
     status_planned: 0xa3a6bd,
@@ -59,13 +61,14 @@ pub const LIGHT: Palette = Palette {
     muted: 0x5b5f78,
     line: 0xe2e4ee,
     line_strong: 0x7a7f99,
-    accent: 0x9a5405,
+    accent: 0x8a4b05,
     on_accent: 0xffffff,
+    focus: 0x3d1f00,
     danger: 0xb82d42,
     on_danger: 0xffffff,
     status_planned: 0x5b5f78,
     status_active: 0x1f6fd1,
-    status_paused: 0x7a5bd6,
+    status_paused: 0x7053cc,
     status_done: 0x12805c,
     status_dropped: 0xc8364a,
 };
@@ -85,7 +88,12 @@ pub fn apply(mode: ThemeMode, cx: &mut App) {
         theme.popover_foreground = rgb(palette.content).into();
         theme.primary = rgb(palette.accent).into();
         theme.primary_foreground = rgb(palette.on_accent).into();
-        theme.ring = rgb(palette.accent).into();
+        theme.ring = rgb(palette.focus).into();
+        theme.switch = rgb(palette.line_strong).into();
+        theme.switch_thumb = rgb(palette.surface).into();
+        theme.title_bar = rgb(palette.surface).into();
+        theme.title_bar_border = rgb(palette.line).into();
+        theme.danger_foreground = rgb(palette.on_danger).into();
         theme.danger = rgb(palette.danger).into();
         theme.sidebar = rgb(palette.surface).into();
         theme.link = rgb(palette.accent).into();
@@ -131,7 +139,7 @@ pub fn apply_choice(choice: ThemeChoice, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DARK, LIGHT, Palette};
+    use super::{DARK, LIGHT, Palette, SELECTED_ALPHA};
 
     fn luminance(hex: u32) -> f64 {
         let channel = |shift: u32| {
@@ -152,7 +160,35 @@ mod tests {
         (first.max(second) + 0.05) / (first.min(second) + 0.05)
     }
 
+    fn mixed(color: u32, background: u32, share: f64) -> u32 {
+        [16, 8, 0].into_iter().fold(0, |mixed, shift| {
+            let part = |hex: u32| f64::from((hex >> shift) & 0xff);
+            let value = part(color) * share + part(background) * (1.0 - share);
+            mixed | ((value.round() as u32) << shift)
+        })
+    }
+
+    fn assert_readable_on_tints(palette: Palette) {
+        for background in [palette.bg, palette.surface] {
+            let selected = mixed(palette.accent, background, f64::from(SELECTED_ALPHA));
+            for (name, color) in [
+                ("content", palette.content),
+                ("muted", palette.muted),
+                ("accent", palette.accent),
+            ] {
+                let ratio = contrast(color, selected);
+                assert!(ratio >= 4.5, "{name} on a selected row is {ratio:.2}:1");
+            }
+            let ring = mixed(palette.focus, background, 0.5);
+            assert!(contrast(ring, background) >= 3.0);
+        }
+        for text in [palette.status_paused, palette.status_done] {
+            assert!(contrast(text, palette.bg) >= 4.5);
+        }
+    }
+
     fn assert_readable(palette: Palette) {
+        assert_readable_on_tints(palette);
         for background in [palette.bg, palette.surface, palette.raised, palette.sunken] {
             let requirements = [
                 ("content", palette.content, 7.0),

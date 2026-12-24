@@ -62,7 +62,7 @@ impl Shell {
     }
 
     pub(super) fn focus_search(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screen != Screen::Library || self.has_editor() {
+        if self.screen != Screen::Library || self.form.is_some() {
             cx.propagate();
             return;
         }
@@ -88,7 +88,7 @@ impl Shell {
     }
 
     pub(super) fn forget_missing_tags(&mut self) {
-        let tags = &self.tags;
+        let tags = &self.library.tags;
         self.find
             .filter
             .tags
@@ -204,7 +204,7 @@ impl Shell {
     }
 
     fn tag_filters(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        if self.tags.is_empty() {
+        if self.library.tags.is_empty() {
             return div()
                 .text_xs()
                 .text_color(rgb(palette.muted))
@@ -220,7 +220,7 @@ impl Shell {
             .flex()
             .flex_wrap()
             .gap_2()
-            .children(self.tags.iter().map(|tag| {
+            .children(self.library.tags.iter().map(|tag| {
                 let chosen = self.find.filter.tags.contains(&tag.id);
                 let id = tag.id.clone();
 

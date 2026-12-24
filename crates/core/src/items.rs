@@ -12,6 +12,12 @@ use uuid::Uuid;
 
 pub(crate) const COLUMNS: &str = "items.id, items.title, items.media_kind, items.release_year, items.release_date, items.finished_at, items.status_id, items.source, items.external_id, items.cover_url, items.source_data, items.source_refreshed_at, date(items.finished_at, 'localtime'), date(items.created_at, 'localtime')";
 
+const EARLIEST_YEAR: i32 = -4_000;
+const YEARS_AHEAD: i32 = 20;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidYear;
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SourceData {
     pub title: String,
@@ -173,6 +179,20 @@ pub fn create_from_lookup(
         })
 }
 
+pub fn parse_year(text: &str, today: &str) -> std::result::Result<Option<i32>, InvalidYear> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let latest = upcoming::year_of(today) + YEARS_AHEAD;
+
+    text.parse::<i32>()
+        .ok()
+        .filter(|year| *year != 0 && (EARLIEST_YEAR..=latest).contains(year))
+        .map(Some)
+        .ok_or(InvalidYear)
+}
+
 pub fn duplicate<'a>(items: &'a [Item], media_kind: MediaKind, title: &str) -> Option<&'a Item> {
     let title = title.trim().to_lowercase();
     if title.is_empty() {
@@ -251,6 +271,7 @@ pub fn apply_refresh(
     latest: SourceData,
     refreshed_at: &str,
 ) -> Result<bool> {
+    let transaction = database.transaction()?;
     let Some(item) = get(database, id)? else {
         return Ok(false);
     };
@@ -286,6 +307,7 @@ pub fn apply_refresh(
             refresh.source_data.details.is_some()
         ],
     )?;
+    transaction.commit()?;
 
     Ok(changed > 0)
 }
@@ -385,23 +407,33 @@ pub fn update(
     title: &str,
     release_year: Option<i32>,
 ) -> Result<bool> {
+    let transaction = database.transaction()?;
+    let Some(item) = get(database, id)? else {
+        return Ok(false);
+    };
+    if item.media_kind != media_kind {
+        if item.source.is_some() {
+            return Err(Error::KindFromSource);
+        }
+        database
+            .connection()
+            .execute("DELETE FROM seasons WHERE show_id = ?1", [id])?;
+    }
+
     let changed = database.connection().execute(
         "UPDATE items
          SET media_kind = ?1,
              title = ?2,
              release_year = ?3,
-             status_id = CASE
-                 WHEN media_kind = ?1 THEN status_id
-                 ELSE (SELECT id FROM statuses
-                       WHERE media_kind = ?1 AND category = 'planned')
-             END,
-             finished_at = CASE
-                 WHEN media_kind = ?1 THEN finished_at
-                 ELSE NULL
-             END
+             status_id = (SELECT matching.id FROM statuses AS matching
+                          JOIN statuses AS current ON current.id = items.status_id
+                          WHERE matching.media_kind = ?1
+                            AND matching.category = current.category
+                          ORDER BY matching.id <> current.id, matching.position LIMIT 1)
          WHERE id = ?4",
         params![media_kind.key(), title, release_year, id],
     )?;
+    transaction.commit()?;
 
     Ok(changed > 0)
 }
@@ -499,6 +531,19 @@ mod tests {
     }
 
     #[test]
+    fn a_year_is_optional_and_within_reason() {
+        let year = |text: &str| super::parse_year(text, "2026-12-24");
+
+        assert_eq!(year("  "), Ok(None));
+        assert_eq!(year(" 2021 "), Ok(Some(2021)));
+        assert_eq!(year("-750"), Ok(Some(-750)));
+        assert_eq!(year("2046"), Ok(Some(2046)));
+        for wrong in ["2047", "20211", "0", "2021?", "last year"] {
+            assert_eq!(year(wrong), Err(super::InvalidYear), "{wrong}");
+        }
+    }
+
+    #[test]
     fn a_created_item_starts_in_the_planned_status_for_its_kind() {
         let database = database();
 
@@ -574,16 +619,43 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_media_kind_resets_the_status_and_finish_time() {
+    fn changing_the_media_kind_keeps_the_matching_status_and_finish_time() {
         let database = database();
         let item = create(&database, MediaKind::Movie, "Dune", None).unwrap();
         set_status(&database, &item.id, "movie-done").unwrap();
 
+        let finished_at = stored_item(&database, &item.id).finished_at;
+
         assert!(update(&database, &item.id, MediaKind::Book, "Dune", None).unwrap());
 
         let stored = stored_item(&database, &item.id);
-        assert_eq!(stored.status_id, "book-planned");
-        assert_eq!(stored.finished_at, None);
+        assert_eq!(stored.status_id, "book-done");
+        assert!(finished_at.is_some());
+        assert_eq!(stored.finished_at, finished_at);
+    }
+
+    #[test]
+    fn a_show_that_becomes_a_movie_loses_its_seasons() {
+        let database = database();
+        let show = create(&database, MediaKind::Show, "Dune", None).unwrap();
+        crate::seasons::create(&database, &show.id, 1).unwrap();
+
+        update(&database, &show.id, MediaKind::Show, "Dune", Some(2000)).unwrap();
+        assert_eq!(crate::seasons::all(&database, &show.id).unwrap().len(), 1);
+
+        update(&database, &show.id, MediaKind::Movie, "Dune", Some(2000)).unwrap();
+        assert!(crate::seasons::all(&database, &show.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_item_from_a_source_keeps_the_kind_of_that_source() {
+        let database = database();
+        let item = looked_up(&database, MediaKind::Show, Source::TvMaze, "1");
+
+        let refused = update(&database, &item.id, MediaKind::Movie, "Title", None);
+
+        assert!(matches!(refused, Err(Error::KindFromSource)));
+        assert_eq!(stored_item(&database, &item.id), item);
     }
 
     #[test]

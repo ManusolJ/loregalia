@@ -1,5 +1,5 @@
 use axum::extract::{ConnectInfo, Path, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use axum::{Json, Router};
 use loregalia_core::log;
@@ -16,10 +16,11 @@ use crate::cache::Cache;
 use crate::coalesce::Coalescer;
 use crate::config::Config;
 use crate::error::RelayError;
+use crate::health::{Notices, SourceHealth};
 use crate::igdb::{IgdbClient, IgdbUpstream};
 use crate::rate_limit::RateLimiter;
 use crate::throttle::Throttle;
-use crate::tmdb::{TmdbClient, TmdbUpstream};
+use crate::tmdb::{TmdbClient, TmdbUpstream, UpstreamResult};
 
 const CLIENT_LIMIT: u32 = 30;
 const CLIENT_WINDOW_SECONDS: i64 = 60;
@@ -47,8 +48,24 @@ pub struct AppState {
     pub tmdb: Option<Arc<dyn TmdbUpstream>>,
     pub igdb: Option<Arc<dyn IgdbUpstream>>,
     in_flight: Arc<Coalescer>,
-    tmdb_throttle: Arc<Throttle>,
-    igdb_throttle: Arc<Throttle>,
+    tmdb_source: Arc<Source>,
+    igdb_source: Arc<Source>,
+    notices: Arc<Notices>,
+}
+
+struct Source {
+    throttle: Throttle,
+    health: SourceHealth,
+    notices: Arc<Notices>,
+}
+
+impl Source {
+    async fn ask<T>(&self, work: UpstreamResult<T>) -> Result<T, RelayError> {
+        let outcome = self.throttle.run(work).await?;
+
+        self.health
+            .note(outcome, &self.notices, crate::cache::now())
+    }
 }
 
 impl AppState {
@@ -78,6 +95,15 @@ impl AppState {
         tmdb: Option<Arc<dyn TmdbUpstream>>,
         igdb: Option<Arc<dyn IgdbUpstream>>,
     ) -> Self {
+        let notices = Arc::new(Notices::default());
+        let source = |name, open_requests, spacing| {
+            Arc::new(Source {
+                throttle: Throttle::new(open_requests, spacing, QUEUE_WAIT),
+                health: SourceHealth::new(name),
+                notices: notices.clone(),
+            })
+        };
+
         Self {
             config: Arc::new(config),
             cache: Arc::new(cache),
@@ -85,8 +111,9 @@ impl AppState {
             tmdb,
             igdb,
             in_flight: Arc::new(Coalescer::default()),
-            tmdb_throttle: Arc::new(Throttle::new(TMDB_OPEN_REQUESTS, TMDB_SPACING, QUEUE_WAIT)),
-            igdb_throttle: Arc::new(Throttle::new(IGDB_OPEN_REQUESTS, IGDB_SPACING, QUEUE_WAIT)),
+            tmdb_source: source("tmdb", TMDB_OPEN_REQUESTS, TMDB_SPACING),
+            igdb_source: source("igdb", IGDB_OPEN_REQUESTS, IGDB_SPACING),
+            notices,
         }
     }
 }
@@ -107,15 +134,28 @@ struct HealthResponse {
     version: &'static str,
     tmdb: bool,
     igdb: bool,
+    rejected: Vec<&'static str>,
 }
 
-async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok",
+async fn health(State(state): State<AppState>) -> (StatusCode, Json<HealthResponse>) {
+    let rejected: Vec<&'static str> = [&state.tmdb_source, &state.igdb_source]
+        .into_iter()
+        .filter_map(|source| source.health.rejected())
+        .collect();
+    let (code, status) = if rejected.is_empty() {
+        (StatusCode::OK, "ok")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "credentials_rejected")
+    };
+
+    let answer = HealthResponse {
+        status,
         version: env!("CARGO_PKG_VERSION"),
         tmdb: state.config.tmdb_configured(),
         igdb: state.config.igdb_configured(),
-    })
+        rejected,
+    };
+    (code, Json(answer))
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,7 +185,7 @@ async fn search_movies(
     let query = normalized_query(&params.q).ok_or(RelayError::BadRequest)?;
     let now = admit(&state, peer, &headers)?;
     let upstream = state.tmdb.clone();
-    let throttle = state.tmdb_throttle.clone();
+    let source = state.tmdb_source.clone();
 
     cached(
         &state,
@@ -154,10 +194,7 @@ async fn search_movies(
         |_| SEARCH_TTL_SECONDS,
         async move {
             let upstream = upstream.ok_or(RelayError::NotConfigured)?;
-            let results = throttle
-                .run(upstream.search(query))
-                .await?
-                .map_err(RelayError::upstream)?;
+            let results = source.ask(upstream.search(query)).await?;
             Ok(SearchResponse { results })
         },
     )
@@ -177,7 +214,7 @@ async fn movie_details(
     let now = admit(&state, peer, &headers)?;
     let today = date_of(now);
     let upstream = state.tmdb.clone();
-    let throttle = state.tmdb_throttle.clone();
+    let source = state.tmdb_source.clone();
 
     cached(
         &state,
@@ -186,10 +223,7 @@ async fn movie_details(
         move |candidate| details_ttl(candidate, &today),
         async move {
             let upstream = upstream.ok_or(RelayError::NotConfigured)?;
-            throttle
-                .run(upstream.details(id))
-                .await?
-                .map_err(RelayError::upstream)
+            source.ask(upstream.details(id)).await
         },
     )
     .await
@@ -205,7 +239,7 @@ async fn search_games(
     let query = normalized_query(&params.q).ok_or(RelayError::BadRequest)?;
     let now = admit(&state, peer, &headers)?;
     let upstream = state.igdb.clone();
-    let throttle = state.igdb_throttle.clone();
+    let source = state.igdb_source.clone();
 
     cached(
         &state,
@@ -214,10 +248,7 @@ async fn search_games(
         |_| SEARCH_TTL_SECONDS,
         async move {
             let upstream = upstream.ok_or(RelayError::NotConfigured)?;
-            let results = throttle
-                .run(upstream.search(query))
-                .await?
-                .map_err(RelayError::upstream)?;
+            let results = source.ask(upstream.search(query)).await?;
             Ok(SearchResponse { results })
         },
     )
@@ -237,7 +268,7 @@ async fn game_details(
     let now = admit(&state, peer, &headers)?;
     let today = date_of(now);
     let upstream = state.igdb.clone();
-    let throttle = state.igdb_throttle.clone();
+    let source = state.igdb_source.clone();
 
     cached(
         &state,
@@ -246,14 +277,8 @@ async fn game_details(
         move |candidate| details_ttl(candidate, &today),
         async move {
             let upstream = upstream.ok_or(RelayError::NotConfigured)?;
-            let game = throttle
-                .run(upstream.details(id.clone()))
-                .await?
-                .map_err(RelayError::upstream)?;
-            let minutes = throttle
-                .run(upstream.time_to_beat(id))
-                .await?
-                .map_err(RelayError::upstream)?;
+            let game = source.ask(upstream.details(id.clone())).await?;
+            let minutes = source.ask(upstream.time_to_beat(id)).await?;
             Ok(igdb::with_time(game, minutes))
         },
     )
@@ -264,7 +289,7 @@ async fn game_details(
 fn date_of(now: i64) -> String {
     let seconds = u64::try_from(now).unwrap_or_default();
 
-    log::timestamp(UNIX_EPOCH + Duration::from_secs(seconds))[..10].to_owned()
+    log::date(UNIX_EPOCH + Duration::from_secs(seconds))
 }
 
 fn details_ttl(candidate: &Candidate, today: &str) -> i64 {
@@ -276,7 +301,7 @@ fn details_ttl(candidate: &Candidate, today: &str) -> i64 {
         Some(date) => date > today,
         None => candidate
             .release_year
-            .is_none_or(|year| format!("{year:04}").as_str() > &today[..4]),
+            .is_none_or(|year| format!("{year:04}").as_str() > today.get(..4).unwrap_or(today)),
     };
 
     if unreleased {
@@ -296,19 +321,25 @@ async fn cached<T>(
 where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
-    if let Some(body) = cache_get(&state.cache, &key, now).await
+    if let Some(body) = cache_get(state, &key, now).await
         && let Ok(value) = serde_json::from_str::<T>(&body)
     {
         return Ok(value);
     }
 
-    let cache = state.cache.clone();
+    let (cache, notices) = (state.cache.clone(), state.notices.clone());
     let stored_key = key.clone();
     let answer = state.in_flight.run(&key, async move {
         let value = fetch.await?;
         let body = serde_json::to_string(&value).map_err(|_| RelayError::Internal)?;
         let expires_at = now + ttl_seconds(&value);
-        cache_put(cache, stored_key, body.clone(), expires_at, now).await;
+        let stored = body.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            cache.put(&stored_key, &stored, expires_at, now, MAX_CACHE_ENTRIES)
+        });
+        if let Ok(Err(error)) = written.await {
+            notices.write(format!("cache write failed: {error}"), now);
+        }
         Ok(body)
     });
     let body = tokio::time::timeout(ANSWER_WITHIN, answer)
@@ -318,25 +349,18 @@ where
     serde_json::from_str(&body).map_err(|_| RelayError::Internal)
 }
 
-async fn cache_get(cache: &Arc<Cache>, key: &str, now: i64) -> Option<String> {
-    let cache = cache.clone();
+async fn cache_get(state: &AppState, key: &str, now: i64) -> Option<String> {
+    let cache = state.cache.clone();
     let key = key.to_owned();
     match tokio::task::spawn_blocking(move || cache.get(&key, now)).await {
         Ok(Ok(body)) => body,
         Ok(Err(error)) => {
-            eprintln!("cache read failed: {error}");
+            state
+                .notices
+                .write(format!("cache read failed: {error}"), now);
             None
         }
         Err(_) => None,
-    }
-}
-
-async fn cache_put(cache: Arc<Cache>, key: String, body: String, expires_at: i64, now: i64) {
-    let stored = tokio::task::spawn_blocking(move || {
-        cache.put(&key, &body, expires_at, now, MAX_CACHE_ENTRIES)
-    });
-    if let Ok(Err(error)) = stored.await {
-        eprintln!("cache write failed: {error}");
     }
 }
 
@@ -505,7 +529,8 @@ mod tests {
             version,
             tmdb,
             igdb,
-        } = health(State(state)).await.0;
+            ..
+        } = health(State(state)).await.1.0;
 
         assert_eq!(status, "ok");
         assert_eq!(version, env!("CARGO_PKG_VERSION"));
@@ -521,7 +546,7 @@ mod tests {
             ("IGDB_CLIENT_SECRET", "igdb-secret"),
         ]);
         let state = AppState::new(config, Cache::open_in_memory().unwrap());
-        let HealthResponse { tmdb, igdb, .. } = health(State(state)).await.0;
+        let HealthResponse { tmdb, igdb, .. } = health(State(state)).await.1.0;
 
         assert!(tmdb);
         assert!(igdb);
@@ -1022,5 +1047,89 @@ mod tests {
         }
 
         assert_eq!(state.cache.count().unwrap(), 1);
+    }
+
+    async fn serve(state: AppState) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = super::router(state).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        format!("http://{address}")
+    }
+
+    async fn call<T: Send + 'static>(
+        base: &str,
+        request: impl FnOnce(&str) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        let base = base.to_owned();
+        tokio::task::spawn_blocking(move || request(&base))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_apps_own_client_understands_every_route() {
+        use loregalia_core::providers::relay;
+        let base = serve(AppState::with_upstreams(
+            config(&[]),
+            Cache::open_in_memory().unwrap(),
+            Some(Arc::new(FakeTmdb::ok())),
+            Some(Arc::new(FakeIgdb::ok())),
+        ))
+        .await;
+
+        let movies = call(&base, |base| relay::search_movies(base, "dune & co")).await;
+        assert_eq!(movies.unwrap(), vec![candidate()]);
+        let movie = call(&base, |base| relay::movie_details(base, "438631")).await;
+        assert_eq!(movie.unwrap(), candidate());
+        let games = call(&base, |base| relay::search_games(base, "outer wilds")).await;
+        assert_eq!(games.unwrap(), vec![game_candidate()]);
+        let game = call(&base, |base| relay::game_details(base, "11737")).await;
+        assert_eq!(game.unwrap().title, "Outer Wilds");
+    }
+
+    struct EmptyTmdb;
+
+    impl TmdbUpstream for EmptyTmdb {
+        fn search(&self, _query: String) -> UpstreamResult<Vec<Candidate>> {
+            Box::pin(async { Err(Error::Unauthorized) })
+        }
+
+        fn details(&self, _id: String) -> UpstreamResult<Candidate> {
+            Box::pin(async { Err(Error::HttpStatus { code: 404 }) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_app_tells_a_missing_movie_from_a_missing_route_and_from_no_game_source() {
+        use loregalia_core::providers::relay;
+        let base = serve(state_with(Some(Arc::new(EmptyTmdb)))).await;
+
+        let missing = call(&base, |base| relay::movie_details(base, "1")).await;
+        assert!(matches!(missing, Err(Error::HttpStatus { code: 404 })));
+        let nowhere = call(&base, |base| {
+            relay::movie_details(&format!("{base}/old"), "1")
+        })
+        .await;
+        assert!(matches!(nowhere, Err(Error::RelayUnavailable)));
+        let games = call(&base, |base| relay::search_games(base, "zelda")).await;
+        assert!(matches!(games, Err(Error::RelayUnavailable)));
+    }
+
+    #[tokio::test]
+    async fn health_says_when_a_source_rejects_the_relays_key() {
+        let state = state_with(Some(Arc::new(EmptyTmdb)));
+        assert_eq!(
+            health(State(state.clone())).await.0,
+            axum::http::StatusCode::OK
+        );
+
+        assert!(search(state.clone(), "dune").await.is_err());
+
+        let (code, Json(answer)) = health(State(state)).await;
+        assert_eq!(code, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(answer.status, "credentials_rejected");
+        assert_eq!(answer.rejected, ["tmdb"]);
     }
 }
