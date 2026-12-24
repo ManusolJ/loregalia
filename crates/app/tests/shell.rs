@@ -4104,6 +4104,90 @@ fn a_failed_save_keeps_the_library_and_what_was_typed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_failed_edit_from_a_pick_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_pick(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("pick-card-{}", item.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-edit-{}", item.id), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    break_database(&path).unwrap();
+    click(cx, handle, "save-item").unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("lists-error").visible());
+        assert!(window.find("item-editor").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn shortcuts_work_after_the_focused_panel_is_gone(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let show = seed_item(&path, MediaKind::Show, "Dark", None).unwrap();
+    let season = seed_season(&path, &show.id, 1).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+    let row = format!("item-row-{}", show.id);
+
+    cx.update_window(handle, |_, window, cx| {
+        let finds = |window: &mut Window, cx: &mut gpui_kit::App| {
+            window.render_frame(cx);
+            window.press("ctrl-f", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("library-search").focused(), Some(true));
+            window.press("escape", cx);
+            window.render_frame(cx);
+        };
+        window.render_frame(cx);
+        tab_to(window, cx, &row);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("detail-panel").focused(), Some(true));
+        window.click("all-items", cx);
+        finds(window, cx);
+
+        window.click(row.clone(), cx);
+        window.render_frame(cx);
+        window.click(format!("season-delete-{}", season.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-lists-{}", show.id), cx);
+        finds(window, cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn closing_the_details_beside_a_form_leaves_the_form_focused(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-edit-{}", item.id), cx);
+        window.render_frame(cx);
+        window.click("detail-close", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("item-title-input").focused(), Some(true));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("item-editor").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_failed_change_shows_a_banner_that_can_be_dismissed(cx: &mut TestAppContext) {
     let temporary = TempDir::new().unwrap();
     let path = temporary.path().join("loregalia.db");
@@ -6481,6 +6565,29 @@ fn clicking_move_up_twice_in_one_place_moves_the_same_item_twice(cx: &mut TestAp
         queue_order(&path, &list).unwrap(),
         ["Book 0", "Book 3", "Book 1", "Book 2"]
     );
+}
+
+#[gpui_kit::test]
+fn scrolling_between_two_clicks_moves_the_item_that_was_clicked(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let (handle, list, seeded) = open_queue(cx, &path, 40).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("move-up-{}", seeded[3].id), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        scroll_main(window, cx, -85.0 * 5.0);
+        window.click(format!("move-up-{}", seeded[7].id), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let order = queue_order(&path, &list).unwrap();
+    assert_eq!(order[2], "Book 3");
+    assert_eq!(order[6], "Book 7");
 }
 
 #[gpui_kit::test]

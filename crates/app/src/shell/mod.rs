@@ -1299,9 +1299,10 @@ impl Render for Shell {
         }
         let editing = self.has_editor();
         let left_form = std::mem::replace(&mut self.editing, editing) && !editing;
-        if left_form || window.focused(cx).is_none() {
+        if left_form {
             self.focus_handle.focus(window, cx);
         }
+        self.rescue_focus(window, cx);
         let palette = *cx.global::<Palette>();
         let window_width = window.viewport_size().width;
         let width = sidebar_width(window_width);

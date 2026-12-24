@@ -86,13 +86,36 @@ impl Shell {
         self.detail_focus.focus(window, cx);
     }
 
+    fn draws_item(&self, id: &str) -> bool {
+        !self.has_editor()
+            && match self.screen {
+                Screen::Library => self.shown_items().iter().any(|item| item.id == id),
+                Screen::Pick => self.pick.shows(id),
+                Screen::About | Screen::Settings => false,
+            }
+    }
+
+    pub(super) fn rescue_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let draws_detail =
+            matches!(self.screen, Screen::Library | Screen::Pick) && self.detail_item().is_some();
+        let asks = self.confirm_remove_keys || self.confirm_delete_season.is_some();
+        let stranded = (self.detail_focus.is_focused(window) && !draws_detail)
+            || (self.confirm_focus.is_focused(window) && !asks)
+            || self
+                .followed
+                .as_deref()
+                .is_some_and(|id| !self.draws_item(id));
+
+        if stranded || window.focused(cx).is_none() {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
     pub(super) fn focus_item(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = match self.screen {
-            Screen::Library => self.shown_items().iter().any(|item| item.id == id),
-            Screen::Pick => self.pick.shows(id),
-            Screen::About | Screen::Settings => false,
-        };
-        let handle = self.row_focus.get(id).filter(|_| shown);
+        if self.has_editor() {
+            return;
+        }
+        let handle = self.row_focus.get(id).filter(|_| self.draws_item(id));
 
         handle.unwrap_or(&self.focus_handle).focus(window, cx);
     }

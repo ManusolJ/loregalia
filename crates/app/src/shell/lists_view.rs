@@ -47,6 +47,7 @@ pub(super) enum Direction {
 pub(super) struct Nudge {
     direction: Direction,
     pointer: Point<Pixels>,
+    scrolled: Point<Pixels>,
     list_id: String,
     item_id: String,
 }
@@ -316,13 +317,18 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let pointer = matches!(event, ClickEvent::Mouse(_)).then(|| event.position());
+        let scrolled = self.viewport.scroll.offset();
         let again = self.nudge.take().filter(|last| {
-            pointer == Some(last.pointer) && last.direction == direction && last.list_id == list_id
+            pointer == Some(last.pointer)
+                && last.scrolled == scrolled
+                && last.direction == direction
+                && last.list_id == list_id
         });
         let item_id = again.map_or_else(|| item_id.to_owned(), |last| last.item_id);
         self.nudge = pointer.map(|pointer| Nudge {
             direction,
             pointer,
+            scrolled,
             list_id: list_id.to_owned(),
             item_id: item_id.clone(),
         });
@@ -377,6 +383,9 @@ impl Shell {
         let (columns, pitch) = self.list_shape();
         if let Some(index) = self.shown_items().iter().position(|item| item.id == id) {
             self.viewport.reveal(index / columns, pitch);
+        }
+        if let Some(nudge) = &mut self.nudge {
+            nudge.scrolled = self.viewport.scroll.offset();
         }
     }
 

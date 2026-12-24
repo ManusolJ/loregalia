@@ -13,7 +13,7 @@ pub(super) enum Draft {
 
 impl Shell {
     pub(super) fn give_back(&mut self, draft: Draft, cx: &mut Context<Self>) {
-        let free = self.screen == Screen::Library && !self.has_editor();
+        let free = matches!(self.screen, Screen::Library | Screen::Pick) && !self.has_editor();
         let input = match &draft {
             Draft::Item(editor) => editor.title.clone(),
             Draft::List(Editor::Create(input) | Editor::Rename { input, .. }) => input.clone(),
