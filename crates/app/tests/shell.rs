@@ -8658,7 +8658,7 @@ fn pressing_the_title_bar_keeps_the_text_field_focused(cx: &mut TestAppContext) 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("metadata-search-input").focused(), Some(true));
-        window.click_at("window-controls", gpui_kit::point(px(2.0), px(4.0)), cx);
+        window.click("title-bar", cx);
         window.render_frame(cx);
         assert_eq!(window.find("metadata-search-input").focused(), Some(true));
     })
