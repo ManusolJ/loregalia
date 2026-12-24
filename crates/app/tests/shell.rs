@@ -257,6 +257,8 @@ fn seed_cover_item(path: &Path, title: &str) -> CoreResult<items::Item> {
     let lookup = items::Lookup {
         source: Source::TvMaze,
         external_id: "42".to_owned(),
+        title: title.to_owned(),
+        release_year: Some(2017),
         cover_url: Some("https://example.test/dark.jpg".to_owned()),
     };
     items::create_from_lookup(&database, MediaKind::Show, title, Some(2017), &lookup)
@@ -1245,6 +1247,8 @@ fn a_stale_tmdb_item_refreshes_in_the_background(cx: &mut TestAppContext) {
         &items::Lookup {
             source: Source::Tmdb,
             external_id: "438631".to_owned(),
+            title: "Dune".to_owned(),
+            release_year: Some(2021),
             cover_url: Some("https://image.example/old.jpg".to_owned()),
         },
     )
@@ -1493,6 +1497,8 @@ fn a_show_already_in_the_library_cannot_be_added_twice(cx: &mut TestAppContext) 
     let lookup = items::Lookup {
         source: Source::TvMaze,
         external_id: "42".to_owned(),
+        title: "Dark".to_owned(),
+        release_year: Some(2017),
         cover_url: None,
     };
     items::create_from_lookup(
@@ -4371,6 +4377,76 @@ fn the_detail_panel_is_a_drawer_over_the_list_below_1280(cx: &mut TestAppContext
     .unwrap();
 }
 
+fn open_drawer_over(
+    cx: &mut TestAppContext,
+    path: PathBuf,
+    item_id: &str,
+) -> Result<AnyWindowHandle> {
+    let handle = open_shell(
+        cx,
+        size(px(1100.0), px(800.0)),
+        StorageState::Ready(path),
+        None,
+    )?;
+    cx.run_until_parked();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{item_id}"), cx);
+        window.render_frame(cx);
+    })?;
+
+    Ok(handle)
+}
+
+#[gpui_kit::test]
+fn clicks_in_the_drawer_never_reach_the_rows_below(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let ids: Vec<String> = (0..12)
+        .map(|number| {
+            let title = format!("Movie {number}");
+            seed_item(&path, MediaKind::Movie, &title, None).unwrap().id
+        })
+        .collect();
+    let handle = open_drawer_over(cx, path.clone(), &ids[0]).unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        let low = gpui_kit::point(px(12.0), px(700.0));
+        window.click_at("detail-panel", low, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("detail-title").label(), Some("Movie 0"));
+
+        window.click(format!("item-status-{}-movie-done", ids[0]), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("detail-title").label(), Some("Movie 0"));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let database = Database::open(&path).unwrap();
+    let changed = items::get(&database, &ids[0]).unwrap().unwrap();
+    assert_eq!(changed.status_id, "movie-done");
+}
+
+#[gpui_kit::test]
+fn closing_the_drawer_does_not_press_add_item(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_drawer_over(cx, path, &item.id).unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        let over_add_item = gpui_kit::point(px(6.0), px(26.0));
+        window.click_at("detail-close", over_add_item, cx);
+        window.render_frame(cx);
+
+        assert!(window.try_find("detail-panel").is_none());
+        assert!(window.try_find("item-editor").is_none());
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn clicking_a_row_selects_it_for_the_detail_panel(cx: &mut TestAppContext) {
     let temporary = TempDir::new().unwrap();
@@ -5378,6 +5454,8 @@ fn seed_lookup(
         &items::Lookup {
             source,
             external_id: external_id.to_owned(),
+            title: title.to_owned(),
+            release_year: Some(2020),
             cover_url: None,
         },
     )

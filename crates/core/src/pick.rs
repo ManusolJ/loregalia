@@ -337,6 +337,8 @@ mod tests {
                 &items::Lookup {
                     source,
                     external_id: title.to_owned(),
+                    title: title.to_owned(),
+                    release_year: Some(2020),
                     cover_url: None,
                 },
             )

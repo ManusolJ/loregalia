@@ -180,6 +180,8 @@ mod tests {
         let lookup = items::Lookup {
             source,
             external_id: "1".to_owned(),
+            title: "Title".to_owned(),
+            release_year: year,
             cover_url: None,
         };
         let item = items::create_from_lookup(&database, kind, "Title", year, &lookup).unwrap();
