@@ -1,6 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Disableable, Selectable, button::Button, button::ButtonVariants};
+use gpui_kit::component::{Disableable, Sizable, button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Role, TestSupportExt, Window,
@@ -12,18 +12,23 @@ use loregalia_core::{
 };
 
 use super::detail_view::DETAIL_WIDTH;
+use super::drafts::Draft;
+use super::lists_view::Direction;
 use super::metadata_view::SearchStatus;
+use super::roving::Step;
 use super::widgets::{
     Confirmation, Cover, FORM_WIDTH, GRID_COVER_WIDTH, ROW_COVER_WIDTH, TILE_COVER_WIDTH,
 };
 use super::{
-    Activate, CONTENT_WIDTH, ITEM_ROW_CONTEXT, PAGE_GUTTER, Screen, Shell, detail_docks, load,
-    sidebar_width,
+    Activate, CONTENT_WIDTH, FirstRow, ITEM_ROW_CONTEXT, LastRow, PAGE_GUTTER, PageDown, PageUp,
+    RowDown, RowUp, Screen, Shell, TileLeft, TileRight, detail_docks, load, sidebar_width,
 };
 use crate::startup::StorageState;
 use crate::theme::{HOVER_ALPHA, Palette, SELECTED_ALPHA};
 
-const UP_NEXT_LIMIT: usize = 6;
+const SHELF_HEADER: f32 = 28.0;
+const SHELF_TILE_INSET: f32 = 12.0;
+const SHELF_TILE_PITCH: f32 = TILE_COVER_WIDTH + 16.0;
 const STATUS_COLUMN: f32 = 104.0;
 const YEAR_FIELD_WIDTH: f32 = 120.0;
 const GRID_TILE_INSET: f32 = 12.0;
@@ -175,16 +180,16 @@ impl Shell {
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
-        let id = editor.id;
+        let id = editor.id.clone();
         let kind = editor.kind;
-        let lookup = editor.lookup;
+        let lookup = editor.lookup.clone();
         let list_id = self.selected.clone();
         self.close_season_panels();
         if lookup.is_some() {
             self.resume_metadata_refresh();
         }
 
-        self.reload_after(cx, async move {
+        self.save_draft(Draft::Item(editor), cx, async move {
             let database = Database::open(path)?;
             match id {
                 Some(id) => {
@@ -300,12 +305,10 @@ impl Shell {
             .child(Self::form_heading(heading))
             .child(div().flex().child(Self::segmented(
                 MediaKind::ALL.map(|kind| {
-                    Button::new(format!("item-kind-{}", kind.key()))
-                        .ghost()
+                    let chosen = editor.kind == kind;
+                    Self::segment(format!("item-kind-{}", kind.key()), chosen, palette)
                         .icon(Self::media_kind_icon(kind))
                         .label(kind.label())
-                        .selected(editor.kind == kind)
-                        .toggled(editor.kind == kind)
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.select_item_kind(kind, cx)),
                         )
@@ -341,31 +344,25 @@ impl Shell {
                         .flex()
                         .gap_3()
                         .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(Self::section_label("Title", palette))
-                                .child(
-                                    Input::new(&editor.title)
-                                        .id("item-title-input")
-                                        .aria_label("Title"),
-                                ),
+                            Self::labelled(
+                                "Title",
+                                Input::new(&editor.title)
+                                    .id("item-title-input")
+                                    .aria_label("Title"),
+                                palette,
+                            )
+                            .flex_1(),
                         )
                         .child(
-                            div()
-                                .w(px(YEAR_FIELD_WIDTH))
-                                .flex_none()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(Self::section_label("Year", palette))
-                                .child(
-                                    Input::new(&editor.year)
-                                        .id("item-year-input")
-                                        .aria_label("Release year"),
-                                ),
+                            Self::labelled(
+                                "Year",
+                                Input::new(&editor.year)
+                                    .id("item-year-input")
+                                    .aria_label("Release year"),
+                                palette,
+                            )
+                            .w(px(YEAR_FIELD_WIDTH))
+                            .flex_none(),
                         ),
                 ),
         );
@@ -412,6 +409,7 @@ impl Shell {
         &self,
         item: &items::Item,
         list_actions: Option<ListItemActions<'_>>,
+        tab_stop: bool,
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -438,9 +436,10 @@ impl Shell {
                         .tooltip("Move up")
                         .accessibility_label("Move up")
                         .disabled(!list_actions.can_move_up)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .tab_stop(tab_stop)
+                        .on_click(cx.listener(move |this, event, _, cx| {
                             cx.stop_propagation();
-                            this.move_item_up(up_list_id.clone(), up_id.clone(), cx)
+                            this.nudge(Direction::Up, event, &up_list_id, &up_id, cx)
                         })),
                 )
                 .child(
@@ -450,9 +449,10 @@ impl Shell {
                         .tooltip("Move down")
                         .accessibility_label("Move down")
                         .disabled(!list_actions.can_move_down)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .tab_stop(tab_stop)
+                        .on_click(cx.listener(move |this, event, _, cx| {
                             cx.stop_propagation();
-                            this.move_item_down(list_id.clone(), down_id.clone(), cx)
+                            this.nudge(Direction::Down, event, &list_id, &down_id, cx)
                         })),
                 );
         }
@@ -463,12 +463,13 @@ impl Shell {
             .test_support()
             .aria_label(item.title.clone())
             .when_some(self.row_focus.get(&item.id), |row, handle| {
-                row.track_focus(handle).tab_index(0)
+                row.track_focus(&handle.clone().tab_stop(tab_stop))
+                    .tab_index(0)
             })
             .key_context(ITEM_ROW_CONTEXT)
             .on_action(cx.listener({
                 let id = item.id.clone();
-                move |this, _: &Activate, _, cx| this.open_detail(id.clone(), cx)
+                move |this, _: &Activate, window, cx| this.activate_item(&id, window, cx)
             }))
             .flex()
             .items_center()
@@ -558,6 +559,9 @@ impl Shell {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let room = self.page_width() + SHELF_TILE_PITCH - TILE_COVER_WIDTH;
+        let fitting = ((room / SHELF_TILE_PITCH).floor() as usize).max(1);
+
         div()
             .id("up-next")
             .role(Role::Region)
@@ -569,7 +573,8 @@ impl Shell {
             .child(
                 div()
                     .flex()
-                    .items_baseline()
+                    .items_center()
+                    .h(px(SHELF_HEADER))
                     .gap_2()
                     .child(
                         div()
@@ -582,22 +587,48 @@ impl Shell {
                             .text_xs()
                             .text_color(rgb(palette.muted))
                             .child("In progress and on hold"),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .when(items.len() > fitting, |header| {
+                        header.child(
+                            Button::new("up-next-all")
+                                .ghost()
+                                .small()
+                                .label(format!("All {}", items.len()))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.show_shelf(Shelf::UpNext, cx)
+                                    }),
+                                ),
+                        )
+                    }),
             )
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_4()
-                    .children(items.iter().take(UP_NEXT_LIMIT).map(|item| {
+                    .gap(px(SHELF_TILE_PITCH - TILE_COVER_WIDTH - SHELF_TILE_INSET))
+                    .mx(px(-SHELF_TILE_INSET / 2.0))
+                    .children(items.iter().take(fitting).map(|item| {
                         let id = item.id.clone();
+                        let opened = item.id.clone();
                         div()
                             .id(format!("up-next-{}", item.id))
                             .role(Role::Button)
                             .test_support()
                             .aria_label(item.title.clone())
-                            .w(px(TILE_COVER_WIDTH))
+                            .tab_index(0)
+                            .key_context(ITEM_ROW_CONTEXT)
+                            .on_action(cx.listener(move |this, _: &Activate, window, cx| {
+                                this.open_from_keyboard(opened.clone(), window, cx)
+                            }))
+                            .w(px(TILE_COVER_WIDTH + SHELF_TILE_INSET))
                             .flex_none()
+                            .p_1()
+                            .rounded(px(10.0))
+                            .border_2()
+                            .border_color(rgb(palette.accent).alpha(0.0))
+                            .focus_visible(|style| style.border_color(rgb(palette.accent)))
+                            .hover(|style| style.bg(rgb(palette.content).alpha(HOVER_ALPHA)))
                             .flex()
                             .flex_col()
                             .gap_2()
@@ -639,6 +670,7 @@ impl Shell {
     fn item_tile(
         &self,
         item: &items::Item,
+        tab_stop: bool,
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -651,12 +683,13 @@ impl Shell {
             .test_support()
             .aria_label(item.title.clone())
             .when_some(self.row_focus.get(&item.id), |tile, handle| {
-                tile.track_focus(handle).tab_index(0)
+                tile.track_focus(&handle.clone().tab_stop(tab_stop))
+                    .tab_index(0)
             })
             .key_context(ITEM_ROW_CONTEXT)
             .on_action(cx.listener({
                 let id = item.id.clone();
-                move |this, _: &Activate, _, cx| this.open_detail(id.clone(), cx)
+                move |this, _: &Activate, window, cx| this.activate_item(&id, window, cx)
             }))
             .w(px(TILE_WIDTH))
             .h(px(TILE_HEIGHT))
@@ -724,17 +757,18 @@ impl Shell {
     pub(super) fn layout_switch(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
         Self::segmented(
             settings::Layout::ALL.map(|layout| {
-                Button::new(format!("layout-{}", layout.key()))
-                    .ghost()
-                    .icon(match layout {
-                        settings::Layout::List => IconName::List,
-                        settings::Layout::Grid => IconName::LayoutGrid,
-                    })
-                    .tooltip(layout.label())
-                    .accessibility_label(layout.label())
-                    .selected(self.layout == layout)
-                    .toggled(self.layout == layout)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_layout(layout, cx)))
+                Self::segment(
+                    format!("layout-{}", layout.key()),
+                    self.layout == layout,
+                    palette,
+                )
+                .icon(match layout {
+                    settings::Layout::List => IconName::List,
+                    settings::Layout::Grid => IconName::LayoutGrid,
+                })
+                .tooltip(layout.label())
+                .accessibility_label(layout.label())
+                .on_click(cx.listener(move |this, _, _, cx| this.set_layout(layout, cx)))
             }),
             palette,
         )
@@ -776,13 +810,14 @@ impl Shell {
         let (columns, pitch) = self.list_shape();
         let rows = items.len().div_ceil(columns);
         let mut drawn: Vec<usize> = self.viewport.rows(pitch, rows).collect();
-        if let Some(id) = &self.followed
-            && let Some(index) = items.iter().position(|item| &item.id == id)
+        let cursor = self.cursor_index(items);
+        if let Some(index) = cursor
             && !drawn.contains(&(index / columns))
         {
             drawn.push(index / columns);
             drawn.sort_unstable();
         }
+        let tab_stop = cursor.or_else(|| Some(drawn.first()? * columns));
         let grid = self.layout == settings::Layout::Grid;
         let viewport = self.viewport.clone();
 
@@ -797,6 +832,36 @@ impl Shell {
             .id("items")
             .role(Role::List)
             .test_support()
+            .on_action(
+                cx.listener(|this, _: &RowUp, window, cx| this.step_row(Step::Row(-1), window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &RowDown, window, cx| {
+                    this.step_row(Step::Row(1), window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &TileLeft, window, cx| {
+                this.step_row(Step::Tile(-1), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TileRight, window, cx| {
+                this.step_row(Step::Tile(1), window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &PageUp, window, cx| {
+                    this.step_row(Step::Page(-1), window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &PageDown, window, cx| {
+                this.step_row(Step::Page(1), window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FirstRow, window, cx| {
+                    this.step_row(Step::First, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &LastRow, window, cx| this.step_row(Step::Last, window, cx)),
+            )
             .relative()
             .h(px(pitch * rows as f32))
             .when(grid, |list| list.mx(px(-GRID_TILE_INSET / 2.0)))
@@ -812,16 +877,17 @@ impl Shell {
                 if grid {
                     let start = row * columns;
                     let end = (start + columns).min(items.len());
-                    return place.flex().children(
-                        items[start..end]
-                            .iter()
-                            .map(|item| self.item_tile(item, palette, cx)),
-                    );
+                    return place
+                        .flex()
+                        .children(items[start..end].iter().enumerate().map(|(column, item)| {
+                            let stops = tab_stop == Some(start + column);
+                            self.item_tile(item, stops, palette, cx)
+                        }));
                 }
 
                 let list_actions = list_id.map(|list_id| ListItemActions {
                     list_id,
-                    manual: self.sort == list_items::Sort::Manual && !self.find.filter.is_active(),
+                    manual: self.orders_by_hand(),
                     can_move_up: row > 0,
                     can_move_down: row + 1 < items.len(),
                 });
@@ -829,21 +895,32 @@ impl Shell {
                     .border_t_1()
                     .border_color(rgb(palette.line).alpha(if row > 0 { 1.0 } else { 0.0 }))
                     .py_0p5()
-                    .child(self.item_row(items[row], list_actions, palette, cx))
+                    .child(self.item_row(
+                        items[row],
+                        list_actions,
+                        tab_stop == Some(row),
+                        palette,
+                        cx,
+                    ))
             }))
             .into_any_element()
+    }
+
+    fn page_width(&self) -> f32 {
+        let window = px(self.window_width);
+        let docked = detail_docks(window) && self.detail_item().is_some();
+        let detail = if docked { DETAIL_WIDTH } else { 0.0 };
+        let page =
+            self.window_width - f32::from(sidebar_width(window)) - detail - 2.0 * PAGE_GUTTER;
+
+        page.min(CONTENT_WIDTH)
     }
 
     pub(super) fn list_shape(&self) -> (usize, f32) {
         if self.layout == settings::Layout::List {
             return (1, ROW_PITCH);
         }
-        let window = px(self.window_width);
-        let docked = detail_docks(window) && self.detail_item().is_some();
-        let detail = if docked { DETAIL_WIDTH } else { 0.0 };
-        let page =
-            self.window_width - f32::from(sidebar_width(window)) - detail - 2.0 * PAGE_GUTTER;
-        let content = page.min(CONTENT_WIDTH) + GRID_TILE_INSET;
+        let content = self.page_width() + GRID_TILE_INSET;
 
         (((content / TILE_WIDTH).floor() as usize).max(1), TILE_PITCH)
     }

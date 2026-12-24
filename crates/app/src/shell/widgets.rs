@@ -1,8 +1,8 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, Sizable, button::Button, button::ButtonVariants};
+use gpui_kit::component::{Icon, Selectable, Sizable, button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, ObjectFit, Role, TestSupportExt, div, img, px, rgb,
+    AnyElement, Context, ElementId, FontWeight, ObjectFit, Role, TestSupportExt, div, img, px, rgb,
 };
 use loregalia_core::{dates, items, media::MediaKind, statuses, tags};
 
@@ -13,6 +13,7 @@ pub(super) const ROW_COVER_WIDTH: f32 = 40.0;
 pub(super) const TILE_COVER_WIDTH: f32 = 112.0;
 pub(super) const GRID_COVER_WIDTH: f32 = 144.0;
 pub(super) const FORM_WIDTH: f32 = 640.0;
+const SELECTED_BAR: f32 = 2.0;
 
 pub(super) struct Confirmation {
     pub(super) id: &'static str,
@@ -22,11 +23,12 @@ pub(super) struct Confirmation {
     pub(super) consequence: &'static str,
 }
 
-pub(super) struct EmptyPanel {
+pub(super) struct EmptyPanel<'a> {
     pub(super) id: &'static str,
+    pub(super) role: Role,
     pub(super) icon: IconName,
     pub(super) message: String,
-    pub(super) hint: &'static str,
+    pub(super) hint: &'a str,
 }
 
 pub(super) struct Cover<'a> {
@@ -114,6 +116,79 @@ impl Shell {
             .into_any_element()
     }
 
+    pub(super) fn labelled(
+        label: &'static str,
+        input: impl IntoElement,
+        palette: &Palette,
+    ) -> gpui_kit::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(Self::section_label(label, palette))
+            .child(input)
+    }
+
+    pub(super) fn checked_label(name: &str, checked: bool, palette: &Palette) -> AnyElement {
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().min_w_0().truncate().child(name.to_owned()))
+            .when(checked, |row| {
+                row.child(
+                    Icon::new(IconName::Check)
+                        .with_size(px(16.0))
+                        .text_color(rgb(palette.accent)),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn field_message(
+        id: &'static str,
+        message: String,
+        palette: &Palette,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .role(Role::Alert)
+            .test_support()
+            .aria_label(message.clone())
+            .text_xs()
+            .text_color(rgb(palette.danger))
+            .child(message)
+            .into_any_element()
+    }
+
+    pub(super) fn segment(id: impl Into<ElementId>, selected: bool, palette: &Palette) -> Button {
+        Button::new(id)
+            .ghost()
+            .selected(selected)
+            .toggled(selected)
+            .when(selected, |button| {
+                button.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(SELECTED_BAR))
+                        .bg(rgb(palette.accent)),
+                )
+            })
+    }
+
+    pub(super) fn web_link(id: impl Into<ElementId>, label: &str, address: &str) -> Button {
+        let address = address.to_owned();
+
+        Button::new(id)
+            .link()
+            .label(label.to_owned())
+            .on_click(move |_, _, cx| cx.open_url(&address))
+    }
+
     pub(super) fn form_heading(title: &'static str) -> AnyElement {
         div()
             .id("form-heading")
@@ -129,13 +204,13 @@ impl Shell {
     }
 
     pub(super) fn empty_panel(
-        empty: EmptyPanel,
+        empty: EmptyPanel<'_>,
         action: Option<Button>,
         palette: &Palette,
     ) -> AnyElement {
         div()
             .id(empty.id)
-            .role(Role::Status)
+            .role(empty.role)
             .test_support()
             .aria_label(empty.message.clone())
             .w_full()
@@ -173,7 +248,7 @@ impl Shell {
                     .max_w(px(420.0))
                     .text_center()
                     .text_color(rgb(palette.muted))
-                    .child(empty.hint),
+                    .child(empty.hint.to_owned()),
             )
             .children(action.map(|action| div().pt_4().child(action)))
             .into_any_element()

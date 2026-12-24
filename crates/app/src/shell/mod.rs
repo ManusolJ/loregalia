@@ -1,5 +1,6 @@
 mod about_view;
 mod detail_view;
+mod drafts;
 mod export_view;
 mod find_view;
 mod items_view;
@@ -7,6 +8,7 @@ mod lists_view;
 mod metadata_view;
 mod pick_view;
 mod restore_view;
+mod roving;
 mod seasons_view;
 mod settings_view;
 mod tags_view;
@@ -27,7 +29,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    KeyBinding, Pixels, Role, TestSupportExt, Window, actions, div, img, px, rgb,
+    KeyBinding, Pixels, Role, ScrollHandle, TestSupportExt, Window, actions, div, img, px, rgb,
 };
 use loregalia_core::library::{self, Shelf};
 use loregalia_core::{
@@ -35,14 +37,16 @@ use loregalia_core::{
     providers::tvmaze, seasons, settings, statuses, tags,
 };
 
+use crate::covers::CoverImages;
 use crate::startup::StorageState;
 use crate::theme::{DISPLAY_FONT, Palette};
 
 use detail_view::DOCKED_FROM;
+use drafts::Draft;
 use export_view::TransferStatus;
 use find_view::FindState;
 use items_view::ItemEditor;
-use lists_view::{AddPicker, Editor};
+use lists_view::{AddPicker, Editor, Nudge};
 pub use metadata_view::{MetadataDetails, MetadataSearch, MetadataSeasons, REFRESH_PACE};
 use metadata_view::{RefreshState, default_details, default_search};
 use pick_view::PickState;
@@ -59,6 +63,8 @@ const RAIL_WIDTH: f32 = 64.0;
 const SIDEBAR_WIDTH: f32 = 240.0;
 const SIDEBAR_LABELS_FROM: f32 = 1024.0;
 const NAV_HEIGHT: f32 = 34.0;
+const READING: &str = "Could not read the library";
+const WRITING: &str = "Could not update the database";
 const LOADING_MESSAGE: &str = "Loading lists";
 const LOADING_BLOCK_WIDTH: f32 = 320.0;
 const CONTENT_WIDTH: f32 = 1280.0;
@@ -93,7 +99,13 @@ enum Screen {
     Settings,
 }
 
-actions!(shell, [Dismiss, Activate, Find]);
+actions!(
+    shell,
+    [
+        Dismiss, Activate, Find, RowUp, RowDown, TileLeft, TileRight, PageUp, PageDown, FirstRow,
+        LastRow
+    ]
+);
 
 const SHELL_CONTEXT: &str = "Shell";
 const ITEM_ROW_CONTEXT: &str = "ItemRow";
@@ -104,11 +116,27 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-f", Find, Some(SHELL_CONTEXT)),
         KeyBinding::new("enter", Activate, Some(ITEM_ROW_CONTEXT)),
         KeyBinding::new("space", Activate, Some(ITEM_ROW_CONTEXT)),
+        KeyBinding::new("up", RowUp, Some(ITEM_ROW_CONTEXT)),
+        KeyBinding::new("down", RowDown, Some(ITEM_ROW_CONTEXT)),
+        KeyBinding::new("left", TileLeft, Some(ITEM_ROW_CONTEXT)),
+        KeyBinding::new("right", TileRight, Some(ITEM_ROW_CONTEXT)),
+        KeyBinding::new("pageup", PageUp, Some(ITEM_ROW_CONTEXT)),
+        KeyBinding::new("pagedown", PageDown, Some(ITEM_ROW_CONTEXT)),
+        KeyBinding::new("home", FirstRow, Some(ITEM_ROW_CONTEXT)),
+        KeyBinding::new("end", LastRow, Some(ITEM_ROW_CONTEXT)),
     ]);
 }
 
 pub struct Shell {
+    covers: Entity<CoverImages>,
     focus_handle: FocusHandle,
+    detail_focus: FocusHandle,
+    confirm_focus: FocusHandle,
+    refocus: Option<FocusHandle>,
+    detail_scroll: ScrollHandle,
+    cursor: Option<String>,
+    nudge: Option<Nudge>,
+    moved: Option<String>,
     row_focus: HashMap<String, FocusHandle>,
     storage: StorageState,
     log_path: Option<PathBuf>,
@@ -121,6 +149,8 @@ pub struct Shell {
     theme: settings::Theme,
     layout: settings::Layout,
     settings_error: Option<String>,
+    keys_saved: Option<&'static str>,
+    confirm_remove_keys: bool,
     api_keys: keys::ApiKeys,
     secrets: Arc<dyn keys::SecretStore>,
     key_inputs: Option<KeyInputs>,
@@ -148,6 +178,7 @@ pub struct Shell {
     seasons: Vec<seasons::Season>,
     error: Option<String>,
     loading: bool,
+    loaded: bool,
     screen: Screen,
     shelf: Shelf,
     kind_filter: Option<MediaKind>,
@@ -250,7 +281,15 @@ impl Shell {
     ) -> Self {
         let loading = matches!(&storage, StorageState::Ready(_));
         let mut shell = Self {
+            covers: cx.new(|_| CoverImages::default()),
             focus_handle: cx.focus_handle(),
+            detail_focus: cx.focus_handle(),
+            confirm_focus: cx.focus_handle(),
+            refocus: None,
+            detail_scroll: ScrollHandle::new(),
+            cursor: None,
+            nudge: None,
+            moved: None,
             row_focus: HashMap::new(),
             storage,
             log_path,
@@ -263,6 +302,8 @@ impl Shell {
             theme,
             layout: settings::Layout::default(),
             settings_error: None,
+            keys_saved: None,
+            confirm_remove_keys: false,
             api_keys: keys::ApiKeys::default(),
             secrets: Arc::new(keys::MemoryStore::default()),
             key_inputs: None,
@@ -290,6 +331,7 @@ impl Shell {
             seasons: Vec::new(),
             error: None,
             loading,
+            loaded: false,
             screen: Screen::Library,
             shelf: Shelf::All,
             kind_filter: None,
@@ -378,13 +420,13 @@ impl Shell {
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_inline_panel() {
             self.close_inline_panels();
-            self.focus_handle.focus(window, cx);
+            self.focus_after_panel(window, cx);
         } else if self.has_editor() {
             self.close_editors();
             self.focus_handle.focus(window, cx);
         } else if self.dismiss_search(window, cx) {
-        } else if self.detail.is_some() {
-            self.detail = None;
+        } else if let Some(id) = self.detail.take() {
+            self.focus_item(&id, window, cx);
         } else if self.find.panel_open {
             self.find.panel_open = false;
         } else {
@@ -455,6 +497,9 @@ impl Shell {
         {
             let (columns, pitch) = self.list_shape();
             self.viewport.reveal(index / columns, pitch);
+        }
+        if focused.is_some() {
+            self.cursor.clone_from(&focused);
         }
         self.followed = focused;
     }
@@ -528,14 +573,40 @@ impl Shell {
             return;
         };
 
-        self.reload_after(cx, async move {
+        self.run_and_load(READING, None, cx, async move {
             let database = Database::open(path)?;
             load(&database)
         });
     }
 
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.error = None;
+        self.reload(cx);
+        cx.notify();
+    }
+
     fn reload_after<F>(&mut self, cx: &mut Context<Self>, work: F)
     where
+        F: Future<Output = CoreResult<Snapshot>> + Send + 'static,
+    {
+        self.run_and_load(WRITING, None, cx, work);
+    }
+
+    fn save_draft<F>(&mut self, draft: Draft, cx: &mut Context<Self>, work: F)
+    where
+        F: Future<Output = CoreResult<Snapshot>> + Send + 'static,
+    {
+        self.run_and_load(WRITING, Some(draft), cx, work);
+    }
+
+    fn run_and_load<F>(
+        &mut self,
+        failure: &'static str,
+        draft: Option<Draft>,
+        cx: &mut Context<Self>,
+        work: F,
+    ) where
         F: Future<Output = CoreResult<Snapshot>> + Send + 'static,
     {
         self.reloads.begin();
@@ -547,10 +618,13 @@ impl Shell {
                 this.loading = false;
                 let arrival = this.reloads.finish();
                 if let Err(error) = &result {
-                    let message = format!("Could not update the database: {error}");
+                    let message = format!("{failure}: {error}");
                     this.record(&message, cx);
                     this.error = Some(message);
                     this.batch_failed = true;
+                    if let Some(draft) = draft {
+                        this.give_back(draft, cx);
+                    }
                 }
                 match (arrival, result) {
                     (Arrival::LoadAgain, _) => this.reload(cx),
@@ -575,7 +649,9 @@ impl Shell {
                         this.list_tags = snapshot.list_tags;
                         this.seasons = snapshot.seasons;
                         this.forget_missing_tags();
+                        this.loaded = true;
                         this.index_items(cx);
+                        this.reveal_moved();
                         if !std::mem::take(&mut this.batch_failed) {
                             this.error = None;
                         }
@@ -619,38 +695,84 @@ impl Shell {
             .count()
     }
 
+    fn load_failed(&self) -> bool {
+        matches!(&self.storage, StorageState::Ready(_)) && !self.loading && !self.loaded
+    }
+
     fn main_element(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        match (&self.storage, &self.error) {
-            (StorageState::Failed(message), _) => self.storage_failed_element(message, palette, cx),
-            (StorageState::Ready(_), _) if self.loading => Self::loading_element(palette),
-            (StorageState::Ready(_), Some(message)) => div()
+        match &self.storage {
+            StorageState::Failed(message) => self.storage_failed_element(message, palette, cx),
+            StorageState::Ready(_) if self.loading => Self::loading_element(palette),
+            StorageState::Ready(_) => match self.screen {
+                Screen::About => self.about_element(palette),
+                Screen::Settings => match &self.pending_restore {
+                    Some(pending) => self.confirm_restore_element(pending, palette, cx),
+                    None => self.settings_element(palette, cx),
+                },
+                Screen::Library | Screen::Pick if self.load_failed() => {
+                    self.load_failed_element(palette, cx)
+                }
+                Screen::Pick if !self.has_editor() => self.pick_element(palette, cx),
+                Screen::Library | Screen::Pick => self.library_element(palette, cx),
+            },
+        }
+    }
+
+    fn load_failed_element(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        Self::empty_panel(
+            EmptyPanel {
+                id: "lists-error",
+                role: Role::Alert,
+                icon: IconName::TriangleAlert,
+                message: "Your library could not be read".to_owned(),
+                hint: self.error.as_deref().unwrap_or(READING),
+            },
+            Some(
+                Button::new("retry-load")
+                    .primary()
+                    .label("Try again")
+                    .on_click(cx.listener(|this, _, _, cx| this.try_again(cx))),
+            ),
+            palette,
+        )
+    }
+
+    fn error_banner(&self, palette: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.load_failed() {
+            return None;
+        }
+        let message = self.error.clone()?;
+
+        Some(
+            div()
                 .id("lists-error")
                 .role(Role::Alert)
                 .test_support()
                 .aria_label(message.clone())
+                .flex_none()
+                .mx_8()
+                .mt_4()
+                .p_4()
                 .flex()
-                .flex_col()
-                .items_start()
+                .items_center()
                 .gap_3()
-                .text_color(rgb(palette.danger))
-                .text_xs()
-                .child(message.clone())
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(rgb(palette.danger))
+                .bg(rgb(palette.surface))
+                .child(
+                    gpui_kit::component::Icon::new(IconName::TriangleAlert)
+                        .with_size(px(20.0))
+                        .text_color(rgb(palette.danger)),
+                )
+                .child(div().flex_1().min_w_0().child(message))
                 .child(
                     Button::new("dismiss-error")
                         .label("Dismiss")
                         .on_click(cx.listener(|this, _, _, cx| this.dismiss_error(cx))),
                 )
                 .into_any_element(),
-            (StorageState::Ready(_), None) => match self.screen {
-                Screen::About => self.about_element(palette),
-                Screen::Settings => match &self.pending_restore {
-                    Some(pending) => self.confirm_restore_element(pending, palette, cx),
-                    None => self.settings_element(palette, cx),
-                },
-                Screen::Pick if !self.has_editor() => self.pick_element(palette, cx),
-                Screen::Library | Screen::Pick => self.library_element(palette, cx),
-            },
-        }
+        )
     }
 
     fn library_element(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -754,6 +876,7 @@ impl Shell {
         Self::empty_panel(
             EmptyPanel {
                 id: "empty-state",
+                role: Role::Status,
                 icon,
                 message,
                 hint,
@@ -849,19 +972,14 @@ impl Shell {
             Some(list) => self.list_toolbar(list, palette, cx),
             None => {
                 let mut filters = vec![
-                    Button::new("filter-all")
-                        .ghost()
+                    Self::segment("filter-all", self.kind_filter.is_none(), palette)
                         .label("All")
-                        .selected(self.kind_filter.is_none())
-                        .toggled(self.kind_filter.is_none())
                         .on_click(cx.listener(|this, _, _, cx| this.set_kind_filter(None, cx))),
                 ];
                 filters.extend(MediaKind::ALL.map(|kind| {
-                    Button::new(format!("filter-{}", kind.key()))
-                        .ghost()
+                    let chosen = self.kind_filter == Some(kind);
+                    Self::segment(format!("filter-{}", kind.key()), chosen, palette)
                         .label(kind.plural_label())
-                        .selected(self.kind_filter == Some(kind))
-                        .toggled(self.kind_filter == Some(kind))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.set_kind_filter(Some(kind), cx)),
                         )
@@ -910,9 +1028,9 @@ impl Shell {
     ) -> AnyElement {
         let button = Button::new(row.id.clone())
             .ghost()
-            .role(Role::ListItem)
             .accessibility_label(row.label.clone())
             .selected(row.selected)
+            .toggled(row.selected)
             .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)));
 
         if !shows_labels {
@@ -1022,11 +1140,7 @@ impl Shell {
                 let id = list.id.clone();
                 let row = Self::nav_row(
                     NavRow {
-                        id: if shows_labels {
-                            format!("list-row-{}", list.id)
-                        } else {
-                            format!("list-button-{}", list.id)
-                        },
+                        id: format!("list-button-{}", list.id),
                         icon: IconName::Inbox,
                         label: list.name.clone(),
                         count: Some(self.list_count(&list.id)),
@@ -1037,17 +1151,13 @@ impl Shell {
                     move |this, _window, cx| this.select_list(id.clone(), cx),
                     cx,
                 );
-                if shows_labels {
-                    row
-                } else {
-                    div()
-                        .id(format!("list-row-{}", list.id))
-                        .role(Role::ListItem)
-                        .test_support()
-                        .aria_label(list.name.clone())
-                        .child(row)
-                        .into_any_element()
-                }
+                div()
+                    .id(format!("list-row-{}", list.id))
+                    .role(Role::ListItem)
+                    .test_support()
+                    .when(!shows_labels, |entry| entry.aria_label(list.name.clone()))
+                    .child(row)
+                    .into_any_element()
             })
             .collect();
 
@@ -1184,6 +1294,9 @@ impl Render for Shell {
         self.window_width = f32::from(window.viewport_size().width);
         self.keep_place();
         self.follow_focus(window);
+        if let Some(handle) = self.refocus.take() {
+            handle.focus(window, cx);
+        }
         let editing = self.has_editor();
         let left_form = std::mem::replace(&mut self.editing, editing) && !editing;
         if left_form || window.focused(cx).is_none() {
@@ -1197,7 +1310,7 @@ impl Render for Shell {
         let show_header = matches!(&self.storage, StorageState::Ready(_))
             && self.screen == Screen::Library
             && !self.has_editor()
-            && self.error.is_none();
+            && !self.load_failed();
         let content_width = if show_header {
             CONTENT_WIDTH
         } else {
@@ -1206,12 +1319,14 @@ impl Render for Shell {
         let sidebar = self.sidebar_element(width, shows_labels, &palette, cx);
         let header = show_header.then(|| self.header_element(&palette, cx));
         let main_element = self.main_element(&palette, cx);
+        let banner = self.error_banner(&palette, cx);
         let detail = matches!(self.screen, Screen::Library | Screen::Pick)
             .then(|| self.detail_item())
             .flatten()
             .map(|item| self.detail_element(item, docked, &palette, cx));
 
         div()
+            .image_cache(self.covers.clone())
             .id("shell")
             .key_context(SHELL_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1231,6 +1346,7 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .min_w_0()
+                    .children(banner)
                     .children(header)
                     .child(
                         div()

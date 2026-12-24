@@ -31,6 +31,12 @@ pub(super) struct PickState {
 }
 
 impl PickState {
+    pub(super) fn shows(&self, id: &str) -> bool {
+        self.shown()
+            .iter()
+            .any(|suggestion| suggestion.item_id == id)
+    }
+
     fn shown(&self) -> &[Suggestion] {
         let start = (self.page * SHOWN).min(self.suggestions.len());
         let end = (start + SHOWN).min(self.suggestions.len());
@@ -130,11 +136,8 @@ impl Shell {
                     let (key, label) = kind.map_or(("any", "Anything"), |kind| {
                         (kind.key(), kind.plural_label())
                     });
-                    Button::new(format!("pick-kind-{key}"))
-                        .ghost()
+                    Self::segment(format!("pick-kind-{key}"), ask.kind == kind, palette)
                         .label(label)
-                        .selected(ask.kind == kind)
-                        .toggled(ask.kind == kind)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.change_ask(|ask| ask.kind = kind, cx)
                         }))
@@ -144,11 +147,8 @@ impl Shell {
         let times = Self::segmented(
             TIMES.map(|minutes| {
                 let key = minutes.map_or_else(|| "any".to_owned(), |minutes| minutes.to_string());
-                Button::new(format!("pick-time-{key}"))
-                    .ghost()
+                Self::segment(format!("pick-time-{key}"), ask.minutes == minutes, palette)
                     .label(pick::time_label(minutes))
-                    .selected(ask.minutes == minutes)
-                    .toggled(ask.minutes == minutes)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_ask(|ask| ask.minutes = minutes, cx)
                     }))
@@ -288,7 +288,7 @@ impl Shell {
             .key_context(ITEM_ROW_CONTEXT)
             .on_action(cx.listener({
                 let id = item.id.clone();
-                move |this, _: &Activate, _, cx| this.open_detail(id.clone(), cx)
+                move |this, _: &Activate, window, cx| this.activate_item(&id, window, cx)
             }))
             .w_full()
             .p_3()
@@ -395,6 +395,7 @@ impl Shell {
         Self::empty_panel(
             EmptyPanel {
                 id: "pick-empty",
+                role: Role::Status,
                 icon: IconName::Dices,
                 message: message.to_owned(),
                 hint,
