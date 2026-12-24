@@ -4648,6 +4648,7 @@ fn saving_keys_puts_them_in_the_key_store_and_not_in_a_file(cx: &mut TestAppCont
     .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        scroll_down(window, cx, "page-scroll");
         window.click("tmdb-key-input", cx);
     })
     .unwrap();
@@ -4708,6 +4709,7 @@ fn removing_keys_clears_the_key_store(cx: &mut TestAppContext) {
     .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        scroll_down(window, cx, "page-scroll");
         assert!(window.find("remove-keys").visible());
         window.click("remove-keys", cx);
         window.render_frame(cx);
@@ -4929,6 +4931,7 @@ fn about_offers_an_optional_ko_fi_link(cx: &mut TestAppContext) {
         window.click("about-button", cx);
         window.render_frame(cx);
 
+        scroll_down(window, cx, "page-scroll");
         let support = window.find("about-support");
         assert!(support.visible());
         assert_eq!(support.role(), Some(Role::Region));
@@ -5716,6 +5719,7 @@ fn details_fill_in_and_show_in_the_panel(cx: &mut TestAppContext) {
             window.find(format!("detail-source-{}", show.id)).label(),
             Some("https://www.tvmaze.com/shows/42")
         );
+        scroll_down(window, cx, "detail-scroll");
         assert!(window.find(format!("detail-license-{}", show.id)).visible());
     })
     .unwrap();
@@ -7080,6 +7084,15 @@ fn choose_backup(
     Ok(asked)
 }
 
+fn scroll_down(window: &mut Window, cx: &mut gpui_kit::App, id: &'static str) {
+    window.scroll(
+        id,
+        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-2_000.0))),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) -> Result<()> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -8412,6 +8425,11 @@ fn keys_that_could_not_be_read_are_explained_and_never_erased(cx: &mut TestAppCo
             .contains("locked")
     );
 
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        scroll_down(window, cx, "page-scroll");
+    })
+    .unwrap();
     click(cx, handle, "tmdb-key-input").unwrap();
     cx.simulate_input(handle, "new-token");
     click(cx, handle, "save-keys").unwrap();
@@ -8419,4 +8437,151 @@ fn keys_that_could_not_be_read_are_explained_and_never_erased(cx: &mut TestAppCo
     let stored = keys::ApiKeys::load(&store.0).unwrap();
     assert_eq!(stored.tmdb_token.as_deref(), Some("new-token"));
     assert_eq!(stored.igdb_client_id.as_deref(), Some("kept"));
+}
+
+#[gpui_kit::test]
+fn a_wrong_year_says_what_to_type(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let handle = open_library(cx, &path).unwrap();
+    click(cx, handle, "add-item").unwrap();
+    click(cx, handle, "item-title-input").unwrap();
+    cx.simulate_input(handle, "Dune");
+    click(cx, handle, "item-year-input").unwrap();
+    cx.simulate_input(handle, "20211");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("item-year-invalid").role(), Some(Role::Alert));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.find("item-editor").visible());
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("item-year-invalid").is_none());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let stored = items::all(&Database::open(&path).unwrap()).unwrap();
+    assert_eq!(stored[0].release_year, Some(2021));
+}
+
+#[gpui_kit::test]
+fn only_hand_typed_items_can_change_kind_and_lost_seasons_are_announced(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let typed = seed_item(&path, MediaKind::Show, "Dark", None).unwrap();
+    seed_season(&path, &typed.id, 1).unwrap();
+    let found = seed_cover_item(&path, "Severance").unwrap();
+    let handle = open_library(cx, &path).unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", found.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-edit-{}", found.id), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("item-kind-fixed").label(),
+            Some("Show from TVmaze")
+        );
+        assert!(window.try_find("item-kind-movie").is_none());
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        window.click(format!("item-row-{}", typed.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-edit-{}", typed.id), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("item-kind-seasons").is_none());
+        window.click("item-kind-movie", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("item-kind-seasons").label(),
+            Some("Saving deletes its 1 season")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn cancelling_a_delete_returns_to_the_same_details(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+        for leave in ["enter", "escape"] {
+            window.click(format!("item-delete-{}", item.id), cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("cancel-item-delete").focused(), Some(true));
+            window.press(leave, cx);
+            window.render_frame(cx);
+            assert!(window.try_find("item-delete-confirmation").is_none());
+            assert_eq!(window.find("detail-title").label(), Some("Dune"));
+            assert_eq!(window.find("detail-panel").focused(), Some(true));
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn every_page_opens_at_its_top(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let handle = open_library(cx, &path).unwrap();
+    click(cx, handle, "settings-button").unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let top = window.find("form-heading").bounds().origin.y;
+        scroll_down(window, cx, "page-scroll");
+        assert!(window.find("form-heading").bounds().origin.y < top);
+        window.click("about-button", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let heading = window.find("form-heading");
+        assert_eq!(heading.label(), Some("About Loregalia"));
+        assert_eq!(heading.bounds().origin.y, top);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn tabbing_through_the_details_keeps_the_focused_control_in_view(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let show = seed_item(&path, MediaKind::Show, "Dark", None).unwrap();
+    for number in 1..=6 {
+        seed_season(&path, &show.id, number).unwrap();
+    }
+    let handle = open_shell(
+        cx,
+        size(px(1280.0), px(600.0)),
+        StorageState::Ready(path),
+        None,
+    )
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", show.id), cx);
+        window.render_frame(cx);
+        let delete = format!("item-delete-{}", show.id);
+        assert!(tab_to(window, cx, &delete) < 60);
+        window.render_frame(cx);
+
+        let view = window.find("detail-scroll").bounds();
+        let button = window.find(delete).bounds();
+        assert!(button.bottom() <= view.bottom(), "{button:?} in {view:?}");
+        assert!(button.top() >= view.top());
+    })
+    .unwrap();
 }

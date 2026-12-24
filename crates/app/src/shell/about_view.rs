@@ -4,14 +4,15 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, Image, ImageFormat, ObjectFit, Role, TestSupportExt, div, img,
-    px, rgb,
+    AnyElement, Context, Div, FontWeight, Image, ImageFormat, ObjectFit, Role, TestSupportExt, div,
+    img, px, rgb,
 };
 use loregalia_core::media::MediaKind;
 
+use super::widgets::FORM_WIDTH;
 use super::{Screen, Shell};
 use crate::startup::StorageState;
-use crate::theme::{DISPLAY_FONT, Palette};
+use crate::theme::Palette;
 
 const SOURCE_COLUMN: f32 = 112.0;
 const TMDB_LOGO_HEIGHT: f32 = 12.0;
@@ -42,8 +43,8 @@ pub(super) const PRIVACY_NOTES: [(IconName, &str); 3] = [
     ),
     (
         IconName::Server,
-        "Movies and games go through the Loregalia server, which keeps no logs and nothing that \
-         identifies you. Your own keys in Settings skip it.",
+        "Movies and games go through the Loregalia server, which keeps nothing that identifies \
+         you. Your own keys in Settings skip it.",
     ),
 ];
 
@@ -90,30 +91,6 @@ impl Shell {
     pub(super) fn begin_about(&mut self, cx: &mut Context<Self>) {
         self.show(Screen::About);
         cx.notify();
-    }
-
-    fn about_card(
-        id: &'static str,
-        title: &'static str,
-        palette: &Palette,
-        body: Vec<AnyElement>,
-    ) -> AnyElement {
-        div()
-            .id(id)
-            .role(Role::Region)
-            .test_support()
-            .aria_label(title)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded(px(8.0))
-            .bg(rgb(palette.surface))
-            .border_1()
-            .border_color(rgb(palette.line))
-            .child(Self::section_label(title, palette))
-            .children(body)
-            .into_any_element()
     }
 
     fn source_row(source: &SourceRow, palette: &Palette) -> AnyElement {
@@ -187,140 +164,110 @@ impl Shell {
             StorageState::Failed(_) => String::new(),
         };
 
-        div()
-            .id("about-screen")
-            .role(Role::Region)
-            .test_support()
-            .aria_label("About Loregalia")
+        let intro = div()
             .flex()
             .flex_col()
-            .gap_5()
-            .w_full()
-            .max_w(px(600.0))
+            .gap_1()
+            .child(Self::form_heading("About Loregalia"))
             .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_color(rgb(palette.muted))
+                    .child(
+                        div()
+                            .id("about-version")
+                            .test_support()
+                            .aria_label(version.clone())
+                            .child(version),
+                    )
+                    .child("·")
+                    .child(Self::web_link("license-link", "MIT License", LICENSE_URL)),
+            )
+            .child(
+                div()
+                    .pt_2()
+                    .text_base()
+                    .child("A local-first planner for what to watch, read and play next."),
+            )
+            .into_any_element();
+        let notice = div()
+            .id("tmdb-notice")
+            .test_support()
+            .aria_label(TMDB_NOTICE)
+            .pt_1()
+            .text_xs()
+            .text_color(rgb(palette.muted))
+            .child(format!("{TMDB_NOTICE}."));
+        let sources = Self::card("about-sources", "Metadata sources", palette)
+            .children(
+                SOURCES
+                    .iter()
+                    .map(|source| Self::source_row(source, palette)),
+            )
+            .child(notice)
+            .into_any_element();
+        let privacy = Self::card("about-privacy", "Privacy", palette)
+            .children(
+                PRIVACY_NOTES
+                    .iter()
+                    .map(|(icon, note)| Self::noted(*icon, div().child(*note), palette)),
+            )
+            .into_any_element();
+        let kofi = div()
+            .id("kofi-link")
+            .test_support()
+            .aria_label(KOFI_LABEL)
+            .font_weight(FontWeight::MEDIUM)
+            .flex()
+            .child(Self::web_link("kofi-anchor", KOFI_LABEL, KOFI_URL));
+        let support = Self::card("about-support", "Support", palette)
+            .child(Self::noted(
+                IconName::Heart,
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .font_family(DISPLAY_FONT)
-                            .text_size(px(28.0))
-                            .line_height(px(34.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("About Loregalia"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child(
-                                div()
-                                    .id("about-version")
-                                    .test_support()
-                                    .aria_label(version.clone())
-                                    .child(version),
-                            )
-                            .child("·")
-                            .child(Self::web_link("license-link", "MIT License", LICENSE_URL)),
-                    )
-                    .child(
-                        div()
-                            .pt_2()
-                            .text_base()
-                            .child("A local-first planner for what to watch, read and play next."),
-                    ),
-            )
-            .child(Self::about_card(
-                "about-sources",
-                "Metadata sources",
+                    .child(SUPPORT_NOTE)
+                    .child(kofi),
                 palette,
-                SOURCES
-                    .iter()
-                    .map(|source| Self::source_row(source, palette))
-                    .chain([div()
-                        .id("tmdb-notice")
-                        .test_support()
-                        .aria_label(TMDB_NOTICE)
-                        .pt_1()
-                        .text_xs()
-                        .text_color(rgb(palette.muted))
-                        .child(format!("{TMDB_NOTICE}."))
-                        .into_any_element()])
-                    .collect(),
             ))
-            .child(Self::about_card(
-                "about-privacy",
-                "Privacy",
-                palette,
-                PRIVACY_NOTES
-                    .iter()
-                    .map(|(icon, note)| {
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_3()
-                            .child(
-                                div().pt_0p5().child(
-                                    Icon::new(*icon)
-                                        .with_size(px(16.0))
-                                        .text_color(rgb(palette.accent)),
-                                ),
-                            )
-                            .child(div().flex_1().min_w_0().child(*note))
-                            .into_any_element()
-                    })
-                    .collect(),
-            ))
-            .child(Self::about_card(
-                "about-support",
-                "Support",
-                palette,
-                vec![
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap_3()
-                        .child(
-                            div().pt_0p5().child(
-                                Icon::new(IconName::Heart)
-                                    .with_size(px(16.0))
-                                    .text_color(rgb(palette.accent)),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(SUPPORT_NOTE)
-                                .child(
-                                    div()
-                                        .id("kofi-link")
-                                        .test_support()
-                                        .aria_label(KOFI_LABEL)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .flex()
-                                        .child(Self::web_link("kofi-anchor", KOFI_LABEL, KOFI_URL)),
-                                ),
-                        )
-                        .into_any_element(),
-                ],
-            ))
+            .into_any_element();
+        let data = div()
+            .id("about-data")
+            .test_support()
+            .aria_label(format!("Data file: {data_path}"))
+            .text_xs()
+            .text_color(rgb(palette.muted))
+            .child(format!("Data file: {data_path}"))
+            .into_any_element();
+
+        self.page
+            .column(vec![intro, sources, privacy, support, data])
+            .gap_6()
+            .id("about-screen")
+            .role(Role::Region)
+            .test_support()
+            .aria_label("About Loregalia")
+            .w_full()
+            .max_w(px(FORM_WIDTH))
+            .into_any_element()
+    }
+
+    fn noted(icon: IconName, content: Div, palette: &Palette) -> AnyElement {
+        div()
+            .flex()
+            .items_start()
+            .gap_3()
             .child(
-                div()
-                    .id("about-data")
-                    .test_support()
-                    .aria_label(format!("Data file: {data_path}"))
-                    .text_xs()
-                    .text_color(rgb(palette.muted))
-                    .child(format!("Data file: {data_path}")),
+                div().pt_0p5().child(
+                    Icon::new(icon)
+                        .with_size(px(16.0))
+                        .text_color(rgb(palette.accent)),
+                ),
             )
+            .child(content.flex_1().min_w_0())
             .into_any_element()
     }
 }

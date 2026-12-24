@@ -98,9 +98,18 @@ impl Shell {
     pub(super) fn rescue_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let draws_detail =
             matches!(self.screen, Screen::Library | Screen::Pick) && self.detail_item().is_some();
-        let asks = self.confirm_remove_keys || self.confirm_delete_season.is_some();
+        let asks = self.confirm_remove_keys
+            || self.confirm_delete_season.is_some()
+            || self.confirm_delete.is_some()
+            || self.confirm_delete_item.is_some()
+            || self.pending_restore.is_some();
+        if self.panel.is_focused(window) && draws_detail {
+            self.detail_focus.focus(window, cx);
+        }
         let stranded = (self.detail_focus.is_focused(window) && !draws_detail)
             || (self.confirm_focus.is_focused(window) && !asks)
+            || self.panel.is_focused(window)
+            || self.page.is_focused(window)
             || self
                 .followed
                 .as_deref()

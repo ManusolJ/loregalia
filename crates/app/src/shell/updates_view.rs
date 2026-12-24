@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, FontWeight, Role, TestSupportExt, div, px, rgb};
+use gpui_kit::{AnyElement, Context, Role, TestSupportExt, div, rgb};
 use loregalia_core::{
     Database, Result as CoreResult, settings,
     updates::{self, Known, RELEASES_PAGE, Version},
@@ -184,23 +184,8 @@ impl Shell {
         let working = self.updates.status == Some(CheckStatus::Working);
         let available = self.updates.available();
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Updates"),
-            )
-            .child(
-                div()
-                    .max_w(px(520.0))
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(UPDATE_NOTE),
-            )
+        Self::card("settings-updates", "Updates", palette)
+            .child(Self::note(UPDATE_NOTE, palette))
             .child(
                 div()
                     .flex()

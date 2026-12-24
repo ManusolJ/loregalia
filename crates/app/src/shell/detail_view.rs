@@ -5,7 +5,7 @@ use gpui_kit::component::{Icon, Selectable, Sizable, button::Button, button::But
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, FontWeight, Role, TestSupportExt, Window, div,
-    ease_out_quint, point, px, rgb,
+    ease_out_quint, px, rgb,
 };
 use loregalia_core::{dates, details, items, media::MediaKind, providers::Source, text, upcoming};
 
@@ -29,7 +29,7 @@ impl Shell {
             self.close_inline_panels();
             self.synopsis_open = false;
             self.season_fetch = None;
-            self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
+            self.panel.to_top();
         }
         self.detail = Some(id);
         cx.notify();
@@ -55,6 +55,20 @@ impl Shell {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let mut sections = vec![
+            Self::detail_hero(item, palette),
+            self.detail_status(item, palette, cx),
+        ];
+        sections.extend(self.detail_synopsis(item, cx));
+        sections.extend(self.detail_facts(item, palette));
+        if item.media_kind == MediaKind::Show {
+            sections.push(self.seasons_section(item, palette, cx));
+        }
+        sections.push(self.detail_tags(item, palette, cx));
+        sections.push(self.detail_lists(item, palette, cx));
+        sections.push(self.detail_actions(item, palette, cx));
+        sections.extend(Self::detail_credit(item, palette));
+
         let panel = div()
             .id("detail-panel")
             .role(Role::Region)
@@ -84,26 +98,13 @@ impl Shell {
                 div()
                     .id("detail-scroll")
                     .test_support()
-                    .track_scroll(&self.detail_scroll)
+                    .track_scroll(&self.panel.scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .px_6()
                     .pb_6()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(Self::detail_hero(item, palette))
-                    .child(self.detail_status(item, palette, cx))
-                    .children(self.detail_synopsis(item, cx))
-                    .children(self.detail_facts(item, palette))
-                    .when(item.media_kind == MediaKind::Show, |body| {
-                        body.child(self.seasons_section(item, palette, cx))
-                    })
-                    .child(self.detail_tags(item, palette, cx))
-                    .child(self.detail_lists(item, palette, cx))
-                    .child(self.detail_actions(item, palette, cx))
-                    .children(Self::detail_credit(item, palette)),
+                    .child(self.panel.column(sections).gap_6()),
             );
 
         if docked {

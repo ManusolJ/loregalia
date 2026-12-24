@@ -9,6 +9,7 @@ mod metadata_view;
 mod pick_view;
 mod queue;
 mod restore_view;
+mod reveal;
 mod roving;
 mod seasons_view;
 mod settings_view;
@@ -25,13 +26,12 @@ use std::sync::{Arc, LazyLock};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable, button::Button, button::ButtonVariants,
+    Disableable, Selectable, Sizable, TitleBar, button::Button, button::ButtonVariants,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    KeyBinding, Pixels, Role, ScrollHandle, Task, TestSupportExt, Window, actions, div, img, px,
-    rgb,
+    KeyBinding, Pixels, Role, Task, TestSupportExt, Window, actions, div, img, px, rgb,
 };
 use loregalia_core::library::{self, Shelf};
 use loregalia_core::{
@@ -53,6 +53,7 @@ pub use metadata_view::{MetadataDetails, MetadataSearch, MetadataSeasons, REFRES
 use metadata_view::{RefreshState, default_details, default_search};
 use pick_view::PickState;
 use restore_view::PendingRestore;
+use reveal::Reveal;
 use seasons_view::{SeasonEditor, SeasonFetch};
 use settings_view::KeyInputs;
 use tags_view::{TagEditor, TagRename};
@@ -72,7 +73,7 @@ const LOADING_BLOCK_WIDTH: f32 = 320.0;
 const CONTENT_WIDTH: f32 = 1280.0;
 const PAGE_WIDTH: f32 = 760.0;
 const PAGE_GUTTER: f32 = 32.0;
-const BRAND_SIZE: f32 = 26.0;
+const BRAND_SIZE: f32 = 20.0;
 
 static BRAND_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
@@ -138,7 +139,10 @@ pub struct Shell {
     writes: Option<Task<()>>,
     searches: u64,
     keys_unread: Option<String>,
-    detail_scroll: ScrollHandle,
+    panel: Reveal,
+    page: Reveal,
+    page_shown: Option<(Screen, bool)>,
+    detail_behind: Option<String>,
     cursor: Option<String>,
     nudge: Option<Nudge>,
     moved: Option<String>,
@@ -301,7 +305,10 @@ impl Shell {
             writes: None,
             searches: 0,
             keys_unread: None,
-            detail_scroll: ScrollHandle::new(),
+            panel: Reveal::new(cx),
+            page: Reveal::new(cx),
+            page_shown: None,
+            detail_behind: None,
             cursor: None,
             nudge: None,
             moved: None,
@@ -431,6 +438,8 @@ impl Shell {
         if self.has_inline_panel() {
             self.close_inline_panels();
             self.focus_after_panel(window, cx);
+        } else if self.confirm_delete_item.is_some() {
+            self.cancel_delete_item(cx);
         } else if self.has_editor() {
             self.close_editors();
             self.focus_handle.focus(window, cx);
@@ -1226,23 +1235,6 @@ impl Shell {
             .border_color(rgb(palette.line))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .child(img(BRAND_ICON.clone()).size(px(BRAND_SIZE)).flex_none())
-                    .when(shows_labels, |brand| {
-                        brand.child(
-                            div()
-                                .font_family(DISPLAY_FONT)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_base()
-                                .child("Loregalia"),
-                        )
-                    }),
-            )
-            .child(
-                div()
                     .id("library-nav")
                     .role(Role::List)
                     .test_support()
@@ -1285,6 +1277,8 @@ impl Shell {
                                     .flex()
                                     .flex_col()
                                     .gap_0p5()
+                                    .p_1()
+                                    .mx(px(-4.0))
                                     .when(!shows_labels, |lists| lists.items_center())
                                     .children(list_rows),
                             ),
@@ -1295,6 +1289,27 @@ impl Shell {
     }
 }
 
+impl Shell {
+    fn title_bar(palette: &Palette) -> TitleBar {
+        TitleBar::new()
+            .bg(rgb(palette.surface))
+            .border_color(rgb(palette.line))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(img(BRAND_ICON.clone()).size(px(BRAND_SIZE)).flex_none())
+                    .child(
+                        div()
+                            .font_family(DISPLAY_FONT)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Loregalia"),
+                    ),
+            )
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_search(window, cx);
@@ -1302,13 +1317,13 @@ impl Render for Shell {
         self.window_width = f32::from(window.viewport_size().width);
         self.keep_place();
         self.follow_focus(window);
-        if let Some(handle) = self.refocus.take() {
-            handle.focus(window, cx);
-        }
         let editing = self.has_editor();
         let left_form = std::mem::replace(&mut self.editing, editing) && !editing;
         if left_form {
             self.focus_handle.focus(window, cx);
+        }
+        if let Some(handle) = self.refocus.take() {
+            handle.focus(window, cx);
         }
         self.rescue_focus(window, cx);
         let palette = *cx.global::<Palette>();
@@ -1325,6 +1340,11 @@ impl Render for Shell {
         } else {
             PAGE_WIDTH
         };
+        let page_shown = (!show_header).then_some((self.screen, editing));
+        if page_shown != self.page_shown {
+            self.page_shown = page_shown;
+            self.page.to_top();
+        }
         let sidebar = self.sidebar_element(width, shows_labels, &palette, cx);
         let header = show_header.then(|| self.header_element(&palette, cx));
         let main_element = self.main_element(&palette, cx);
@@ -1341,49 +1361,61 @@ impl Render for Shell {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::focus_search))
-            .relative()
             .size_full()
             .flex()
+            .flex_col()
             .bg(rgb(palette.bg))
             .text_color(rgb(palette.content))
             .text_sm()
-            .child(sidebar)
+            .child(Self::title_bar(&palette))
             .child(
                 div()
+                    .relative()
                     .flex_1()
-                    .h_full()
+                    .min_h_0()
+                    .w_full()
                     .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .children(banner)
-                    .children(header)
+                    .child(sidebar)
                     .child(
                         div()
-                            .id(if show_header {
-                                "main-scroll"
-                            } else {
-                                "page-scroll"
-                            })
-                            .test_support()
-                            .when(show_header, |scroll| {
-                                scroll.track_scroll(&self.viewport.scroll)
-                            })
                             .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px_8()
-                            .pb_6()
-                            .when(!show_header, |scroll| scroll.pt_8())
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .children(banner)
+                            .children(header)
                             .child(
                                 div()
-                                    .w_full()
-                                    .max_w(px(content_width))
-                                    .when(show_header, |content| content.mx_auto())
-                                    .child(main_element),
+                                    .id(if show_header {
+                                        "main-scroll"
+                                    } else {
+                                        "page-scroll"
+                                    })
+                                    .test_support()
+                                    .track_scroll(if show_header {
+                                        &self.viewport.scroll
+                                    } else {
+                                        &self.page.scroll
+                                    })
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .px_8()
+                                    .pb_6()
+                                    .when(!show_header, |scroll| scroll.pt_6())
+                                    .child(
+                                        div().w_full().max_w(px(CONTENT_WIDTH)).mx_auto().child(
+                                            div()
+                                                .w_full()
+                                                .max_w(px(content_width))
+                                                .child(main_element),
+                                        ),
+                                    ),
                             ),
-                    ),
+                    )
+                    .children(detail),
             )
-            .children(detail)
     }
 }
 

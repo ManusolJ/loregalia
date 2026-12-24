@@ -122,6 +122,7 @@ pub fn window_options(saved: Option<Placement>, cx: &App) -> WindowOptions {
         window_min_size: Some(minimum),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_TITLE.into()),
+            appears_transparent: true,
             ..Default::default()
         }),
         app_id: Some(APP_ID.to_owned()),

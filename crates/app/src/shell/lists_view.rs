@@ -153,7 +153,7 @@ impl Shell {
 
         self.close_inline_panels();
         self.confirm_delete = Some(id);
-        self.focus_handle.focus(window, cx);
+        self.confirm_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -752,7 +752,7 @@ impl Shell {
             .map(|list| list.name.as_str())
             .unwrap_or("this list");
 
-        Self::confirm_element(
+        self.confirm_element(
             DELETE_LIST,
             format!("Delete \"{name}\"?"),
             Self::cancel_delete,

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::{Disableable, button::Button};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, FontWeight, Role, TestSupportExt, div, px, rgb};
+use gpui_kit::{AnyElement, Context, Role, TestSupportExt, div, rgb};
 use loregalia_core::{
     dates,
     export::{self, Format},
@@ -95,23 +95,8 @@ impl Shell {
         let ready = matches!(&self.storage, StorageState::Ready(_));
         let working = matches!(self.transfer, Some(TransferStatus::Working(_)));
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Your library"),
-            )
-            .child(
-                div()
-                    .max_w(px(520.0))
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(EXPORT_NOTE),
-            )
+        Self::card("settings-library", "Your library", palette)
+            .child(Self::note(EXPORT_NOTE, palette))
             .child(
                 div()
                     .flex()

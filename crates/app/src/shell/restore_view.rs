@@ -94,7 +94,10 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.transfer = None;
                 match found {
-                    Ok(pending) if this.can_confirm_restore() => this.pending_restore = pending,
+                    Ok(pending) if this.can_confirm_restore() => {
+                        this.refocus = pending.is_some().then(|| this.confirm_focus.clone());
+                        this.pending_restore = pending;
+                    }
                     Ok(_) => {}
                     Err(message) => this.restore_failed(message, cx),
                 }
@@ -192,7 +195,7 @@ impl Shell {
             }
         };
 
-        Self::confirm_element(
+        self.confirm_element(
             confirmation,
             message,
             Self::cancel_restore,

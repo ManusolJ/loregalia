@@ -1,18 +1,24 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Disableable, Sizable, button::Button, button::ButtonVariants};
+use gpui_kit::component::{Disableable, Icon, Sizable, button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Role, TestSupportExt, Window,
     div, px, rgb,
 };
 use loregalia_core::{
-    Database, items, library::Shelf, list_items, media::MediaKind, providers, settings,
+    Database, items,
+    library::Shelf,
+    list_items,
+    media::MediaKind,
+    providers::{self, Source},
+    settings,
     upcoming::upcoming,
 };
 
 use super::detail_view::DETAIL_WIDTH;
 use super::drafts::Draft;
+use super::export_view::counted;
 use super::lists_view::Direction;
 use super::metadata_view::SearchStatus;
 use super::roving::Step;
@@ -47,6 +53,8 @@ const DELETE_ITEM: Confirmation = Confirmation {
 
 pub(super) struct ItemEditor {
     pub(super) id: Option<String>,
+    pub(super) from_source: Option<Source>,
+    pub(super) was: MediaKind,
     pub(super) kind: MediaKind,
     pub(super) title: Entity<InputState>,
     pub(super) year: Entity<InputState>,
@@ -83,6 +91,8 @@ impl Shell {
         self.detail = None;
         self.item_editor = Some(ItemEditor {
             id: None,
+            from_source: None,
+            was: MediaKind::Movie,
             kind: MediaKind::Movie,
             title,
             year,
@@ -103,6 +113,7 @@ impl Shell {
         let Some(item) = self.item(&id) else {
             return;
         };
+        let from_source = item.source.as_deref().and_then(Source::from_key);
         let (kind, title_value, year_value) = (
             item.media_kind,
             item.title.clone(),
@@ -129,6 +140,8 @@ impl Shell {
         self.close_editors();
         self.item_editor = Some(ItemEditor {
             id: Some(id),
+            from_source,
+            was: kind,
             kind,
             title,
             year,
@@ -161,17 +174,9 @@ impl Shell {
             return;
         };
         let title = editor.title.read(cx).value().trim().to_owned();
-        let year_text = editor.year.read(cx).value().trim().to_owned();
-        let year = if year_text.is_empty() {
-            None
-        } else {
-            match year_text.parse::<i32>() {
-                Ok(year) => Some(year),
-                Err(_) => {
-                    self.item_editor = Some(editor);
-                    return;
-                }
-            }
+        let Ok(year) = self.typed_year(&editor, cx) else {
+            self.item_editor = Some(editor);
+            return;
         };
         if title.is_empty() {
             self.item_editor = Some(editor);
@@ -211,6 +216,24 @@ impl Shell {
         });
     }
 
+    fn typed_year(
+        &self,
+        editor: &ItemEditor,
+        cx: &Context<Self>,
+    ) -> Result<Option<i32>, items::InvalidYear> {
+        let text = editor.year.read(cx).value();
+        let known = editor
+            .lookup
+            .as_ref()
+            .and_then(|lookup| lookup.release_year)
+            .filter(|year| year.to_string() == text.trim());
+
+        known.map_or_else(
+            || items::parse_year(&text, &self.today),
+            |year| Ok(Some(year)),
+        )
+    }
+
     pub(super) fn cancel_item(&mut self, cx: &mut Context<Self>) {
         self.close_editors();
         cx.notify();
@@ -223,14 +246,18 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.close_editors();
-        self.detail = None;
+        self.detail_behind = self.detail.take();
         self.confirm_delete_item = Some(id);
-        self.focus_handle.focus(window, cx);
+        self.confirm_focus.focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn cancel_delete_item(&mut self, cx: &mut Context<Self>) {
         self.confirm_delete_item = None;
+        self.detail = self.detail_behind.take();
+        if self.detail.is_some() {
+            self.refocus = Some(self.detail_focus.clone());
+        }
         cx.notify();
     }
 
@@ -238,6 +265,7 @@ impl Shell {
         let Some(id) = self.confirm_delete_item.take() else {
             return;
         };
+        self.detail_behind = None;
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
@@ -275,8 +303,8 @@ impl Shell {
             return self.empty_element(palette, cx);
         };
         let title = editor.title.read(cx).value().trim().to_owned();
-        let year = editor.year.read(cx).value().trim().to_owned();
-        let can_save = !title.is_empty() && (year.is_empty() || year.parse::<i32>().is_ok());
+        let year = self.typed_year(editor, cx);
+        let can_save = !title.is_empty() && year.is_ok();
         let duplicate = if editor.id.is_none() && editor.lookup.is_none() {
             items::duplicate(&self.items, editor.kind, &title)
         } else {
@@ -294,16 +322,160 @@ impl Shell {
         };
         let adding = editor.id.is_none();
 
-        let mut panel = div()
+        let mut sections = vec![
+            Self::form_heading(heading),
+            self.kind_section(editor, palette, cx),
+        ];
+        if adding && providers::supported(editor.kind) {
+            sections.push(self.metadata_search_element(editor, palette, cx));
+        }
+
+        let mut fields = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .when(adding, |fields| {
+                fields.child(
+                    div()
+                        .pt_4()
+                        .border_t_1()
+                        .border_color(rgb(palette.line))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if editor.lookup.is_some() {
+                            "Check the details"
+                        } else {
+                            "Or fill it in yourself"
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(
+                        Self::labelled(
+                            "Title",
+                            Input::new(&editor.title)
+                                .id("item-title-input")
+                                .aria_label("Title"),
+                            palette,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        Self::labelled(
+                            "Year",
+                            Input::new(&editor.year)
+                                .id("item-year-input")
+                                .aria_label("Release year")
+                                .when(year.is_err(), |input| {
+                                    input.border_color(rgb(palette.danger))
+                                }),
+                            palette,
+                        )
+                        .w(px(YEAR_FIELD_WIDTH))
+                        .flex_none(),
+                    ),
+            );
+
+        if year.is_err() {
+            fields = fields.child(Self::field_message(
+                "item-year-invalid",
+                "Use a year such as 2021, or leave it empty".to_owned(),
+                palette,
+            ));
+        }
+        if let Some(duplicate) = duplicate {
+            let message = format!(
+                "\"{}\" is already in your library. You can still save it.",
+                duplicate.title
+            );
+            fields = fields.child(
+                div()
+                    .id("item-duplicate-warning")
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(message.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .with_size(px(16.0))
+                            .text_color(rgb(palette.status_paused)),
+                    )
+                    .child(message),
+            );
+        }
+
+        sections.push(fields.into_any_element());
+        sections.push(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("save-item")
+                        .primary()
+                        .label(save_label)
+                        .disabled(!can_save)
+                        .on_click(cx.listener(|this, _, _, cx| this.save_item(cx))),
+                )
+                .child(
+                    Button::new("cancel-item")
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_item(cx))),
+                )
+                .into_any_element(),
+        );
+
+        self.page
+            .column(sections)
+            .gap_6()
             .id("item-editor")
             .test_support()
             .w_full()
             .max_w(px(FORM_WIDTH))
+            .into_any_element()
+    }
+
+    fn kind_section(
+        &self,
+        editor: &ItemEditor,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(source) = editor.from_source {
+            let known = format!("{} from {}", editor.kind.label(), source.label());
+            return div()
+                .id("item-kind-fixed")
+                .test_support()
+                .aria_label(known.clone())
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(rgb(palette.muted))
+                .child(
+                    Icon::new(Self::media_kind_icon(editor.kind))
+                        .with_size(px(16.0))
+                        .text_color(rgb(palette.muted)),
+                )
+                .child(known)
+                .into_any_element();
+        }
+
+        let seasons = editor
+            .id
+            .as_deref()
+            .filter(|_| editor.was == MediaKind::Show && editor.kind != MediaKind::Show)
+            .map_or(0, |id| self.seasons_for(id).len());
+
+        div()
             .flex()
             .flex_col()
-            .gap_6()
-            .child(Self::form_heading(heading))
-            .child(div().flex().child(Self::segmented(
+            .items_start()
+            .gap_2()
+            .child(Self::segmented(
                 MediaKind::ALL.map(|kind| {
                     let chosen = editor.kind == kind;
                     Self::segment(format!("item-kind-{}", kind.key()), chosen, palette)
@@ -314,94 +486,14 @@ impl Shell {
                         )
                 }),
                 palette,
-            )));
-
-        if adding && providers::supported(editor.kind) {
-            panel = panel.child(self.metadata_search_element(editor, palette, cx));
-        }
-
-        panel = panel.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .when(adding, |fields| {
-                    fields.child(
-                        div()
-                            .pt_4()
-                            .border_t_1()
-                            .border_color(rgb(palette.line))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if editor.lookup.is_some() {
-                                "Check the details"
-                            } else {
-                                "Or fill it in yourself"
-                            }),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap_3()
-                        .child(
-                            Self::labelled(
-                                "Title",
-                                Input::new(&editor.title)
-                                    .id("item-title-input")
-                                    .aria_label("Title"),
-                                palette,
-                            )
-                            .flex_1(),
-                        )
-                        .child(
-                            Self::labelled(
-                                "Year",
-                                Input::new(&editor.year)
-                                    .id("item-year-input")
-                                    .aria_label("Release year"),
-                                palette,
-                            )
-                            .w(px(YEAR_FIELD_WIDTH))
-                            .flex_none(),
-                        ),
-                ),
-        );
-
-        if let Some(duplicate) = duplicate {
-            let message = format!(
-                "\"{}\" is already in your library. You can still save it.",
-                duplicate.title
-            );
-            panel = panel.child(
-                div()
-                    .id("item-duplicate-warning")
-                    .role(Role::Alert)
-                    .test_support()
-                    .aria_label(message.clone())
-                    .text_color(rgb(palette.status_paused))
-                    .text_xs()
-                    .child(message),
-            );
-        }
-
-        panel
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("save-item")
-                            .primary()
-                            .label(save_label)
-                            .disabled(!can_save)
-                            .on_click(cx.listener(|this, _, _, cx| this.save_item(cx))),
-                    )
-                    .child(
-                        Button::new("cancel-item")
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_item(cx))),
-                    ),
-            )
+            ))
+            .when(seasons > 0, |section| {
+                section.child(Self::field_message(
+                    "item-kind-seasons",
+                    format!("Saving deletes its {}", counted(seasons, "season")),
+                    palette,
+                ))
+            })
             .into_any_element()
     }
 
@@ -927,7 +1019,7 @@ impl Shell {
             .map(|item| item.title.as_str())
             .unwrap_or("this item");
 
-        Self::confirm_element(
+        self.confirm_element(
             DELETE_ITEM,
             format!("Delete \"{title}\"?"),
             Self::cancel_delete_item,
