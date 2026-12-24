@@ -149,7 +149,7 @@ impl Shell {
         }
 
         editor.kind = kind;
-        editor.search_request += 1;
+        editor.search_request = 0;
         editor.search = SearchStatus::Idle;
         editor.lookup = None;
 
@@ -785,19 +785,15 @@ impl Shell {
             return;
         };
 
-        let task = cx.background_spawn(async move {
-            let database = Database::open(path)?;
-            settings::set_layout(&database, layout)
-        });
-
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = task.await {
-                let _ = this.update(cx, |this, cx| {
+        self.queued(
+            cx,
+            async move { settings::set_layout(&Database::open(path)?, layout) },
+            |this, result, cx| {
+                if let Err(error) = result {
                     this.record(&format!("Could not save the layout: {error}"), cx);
-                });
-            }
-        })
-        .detach();
+                }
+            },
+        );
     }
 
     pub(super) fn items_element(
@@ -876,13 +872,10 @@ impl Shell {
                     .h(px(pitch));
                 if grid {
                     let start = row * columns;
-                    let end = (start + columns).min(items.len());
-                    return place
-                        .flex()
-                        .children(items[start..end].iter().enumerate().map(|(column, item)| {
-                            let stops = tab_stop == Some(start + column);
-                            self.item_tile(item, stops, palette, cx)
-                        }));
+                    let tiles = items.iter().enumerate().skip(start).take(columns);
+                    return place.flex().children(tiles.map(|(index, item)| {
+                        self.item_tile(item, tab_stop == Some(index), palette, cx)
+                    }));
                 }
 
                 let list_actions = list_id.map(|list_id| ListItemActions {
@@ -895,13 +888,9 @@ impl Shell {
                     .border_t_1()
                     .border_color(rgb(palette.line).alpha(if row > 0 { 1.0 } else { 0.0 }))
                     .py_0p5()
-                    .child(self.item_row(
-                        items[row],
-                        list_actions,
-                        tab_stop == Some(row),
-                        palette,
-                        cx,
-                    ))
+                    .children(items.get(row).map(|item| {
+                        self.item_row(item, list_actions, tab_stop == Some(row), palette, cx)
+                    }))
             }))
             .into_any_element()
     }

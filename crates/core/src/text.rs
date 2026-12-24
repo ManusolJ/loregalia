@@ -4,20 +4,19 @@ const FOOTNOTE_RULE: &str = "----------";
 pub fn from_html(html: &str) -> Option<String> {
     let mut plain = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(start) = rest.find('<') {
-        plain.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('>') else {
+    while let Some((before, after)) = rest.split_once('<') {
+        plain.push_str(before);
+        let Some((tag, following)) = after.split_once('>') else {
             rest = "";
             break;
         };
-        let tag = after[..end].trim().to_lowercase();
+        let tag = tag.trim().to_lowercase();
         if tag == "/p" {
             plain.push_str("\n\n");
         } else if tag.starts_with("br") {
             plain.push('\n');
         }
-        rest = &after[end + 1..];
+        rest = following;
     }
     plain.push_str(rest);
 
@@ -55,24 +54,30 @@ pub fn tidy(text: &str) -> Option<String> {
     if tidied.is_empty() {
         return None;
     }
-    Some(match tidied.char_indices().nth(MAX_CHARS) {
-        Some((end, _)) => format!("{}…", tidied[..end].trim_end()),
+    Some(match first_chars(&tidied, MAX_CHARS) {
+        Some(start) => format!("{}…", start.trim_end()),
         None => tidied,
     })
 }
 
 pub fn preview(text: &str, max_chars: usize) -> Option<String> {
-    let (end, _) = text.char_indices().nth(max_chars)?;
-    let cut = &text[..end];
-    let whole = match cut.rfind(char::is_whitespace) {
-        Some(space) if space > 0 => &cut[..space],
-        _ => cut,
-    };
+    let cut = first_chars(text, max_chars)?;
+    let whole = cut
+        .rsplit_once(char::is_whitespace)
+        .map(|(whole, _)| whole)
+        .filter(|whole| !whole.is_empty())
+        .unwrap_or(cut);
 
     Some(format!(
         "{}…",
         whole.trim_end_matches(|letter: char| !letter.is_alphanumeric())
     ))
+}
+
+fn first_chars(text: &str, count: usize) -> Option<&str> {
+    let (end, _) = text.char_indices().nth(count)?;
+
+    text.get(..end)
 }
 
 fn decode_entities(text: &str) -> String {
@@ -97,24 +102,22 @@ fn is_footnote(line: &str) -> bool {
 fn without_links(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find('[') {
-        plain.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let Some(end) = after.find(']') else {
-            plain.push_str(&rest[start..]);
+    while let Some((before, after)) = rest.split_once('[') {
+        plain.push_str(before);
+        let Some((label, tail)) = after.split_once(']') else {
+            plain.push('[');
+            plain.push_str(after);
             return plain;
         };
-        let label = &after[..end];
-        let tail = &after[end + 1..];
-        let close = match tail.chars().next() {
-            Some('(') => tail.find(')'),
-            Some('[') => tail.find(']'),
+        let target = match tail.chars().next() {
+            Some('(') => tail.split_once(')'),
+            Some('[') => tail.split_once(']'),
             _ => None,
         };
-        match close {
-            Some(close) => {
+        match target {
+            Some((_, following)) => {
                 plain.push_str(label);
-                rest = &tail[close + 1..];
+                rest = following;
             }
             None => {
                 plain.push('[');

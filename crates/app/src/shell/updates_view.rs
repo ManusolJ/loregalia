@@ -135,23 +135,18 @@ impl Shell {
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
-        let task = cx.background_spawn(async move {
-            let database = Database::open(path)?;
-            settings::set_update_checks(&database, enabled)
-        });
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        self.queued(
+            cx,
+            async move { settings::set_update_checks(&Database::open(path)?, enabled) },
+            |this, result, cx| {
                 if let Err(error) = result {
                     let message = format!("Could not save the update setting: {error}");
                     this.record(&message, cx);
                     this.settings_error = Some(message);
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     pub(super) fn forget_update_status(&mut self) {

@@ -1,7 +1,8 @@
 use crate::http;
 use crate::{Error, Result};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -46,6 +47,7 @@ pub fn is_cover_host(url: &str) -> bool {
 pub struct CoverCache {
     directory: PathBuf,
     max_bytes: u64,
+    stored_bytes: Arc<Mutex<Option<u64>>>,
 }
 
 impl CoverCache {
@@ -53,11 +55,21 @@ impl CoverCache {
         Self {
             directory,
             max_bytes,
+            stored_bytes: Arc::default(),
         }
     }
 
     pub fn in_data_folder(data_directory: &Path) -> Self {
         Self::new(data_directory.join(COVER_FOLDER), MAX_CACHE_BYTES)
+    }
+
+    pub fn cached(&self, url: &str, now: SystemTime) -> Option<Vec<u8>> {
+        let path = self.path_for(url);
+        let age = age_of(&path, now)?;
+
+        (age < refresh_after(url))
+            .then(|| std::fs::read(&path).ok())
+            .flatten()
     }
 
     pub fn fetch(
@@ -66,91 +78,117 @@ impl CoverCache {
         now: SystemTime,
         download: &dyn Fn(&str) -> Result<Vec<u8>>,
     ) -> Result<Vec<u8>> {
-        let path = self.path_for(url);
-        let age = std::fs::metadata(&path)
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .map(|modified| now.duration_since(modified).unwrap_or_default());
-
-        if let Some(age) = age
-            && age < refresh_after(url)
-            && let Ok(bytes) = std::fs::read(&path)
-        {
+        if let Some(bytes) = self.cached(url, now) {
             return Ok(bytes);
         }
 
+        let path = self.path_for(url);
         match download(url) {
             Ok(bytes) => {
                 self.store(&path, &bytes);
                 Ok(bytes)
             }
-            Err(error) => match age {
+            Err(error) => match age_of(&path, now) {
                 Some(age) if age < keep_at_most(url) => std::fs::read(&path).map_err(|_| error),
-                _ => Err(error),
+                Some(_) => {
+                    let _ = std::fs::remove_file(&path);
+                    self.recount();
+                    Err(error)
+                }
+                None => Err(error),
             },
         }
     }
 
-    pub fn keep_only<'a>(&self, urls: impl IntoIterator<Item = &'a str>) -> Result<usize> {
-        let keep: HashSet<PathBuf> = urls.into_iter().map(|url| self.path_for(url)).collect();
+    pub fn keep_only<'a>(
+        &self,
+        urls: impl IntoIterator<Item = &'a str>,
+        now: SystemTime,
+    ) -> Result<usize> {
+        let keep: HashMap<PathBuf, Duration> = urls
+            .into_iter()
+            .map(|url| (self.path_for(url), keep_at_most(url)))
+            .collect();
         let mut removed = 0;
-        for path in self.cached_files()? {
-            if !keep.contains(&path) && std::fs::remove_file(&path).is_ok() {
+        for cover in self.cached_files()? {
+            let wanted = keep.get(&cover.path).is_some_and(|limit| {
+                now.duration_since(cover.modified).unwrap_or_default() < *limit
+            });
+            if !wanted && std::fs::remove_file(&cover.path).is_ok() {
                 removed += 1;
             }
         }
+        self.recount();
         Ok(removed)
+    }
+
+    fn recount(&self) {
+        *self.stored() = None;
+    }
+
+    fn stored(&self) -> MutexGuard<'_, Option<u64>> {
+        self.stored_bytes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn store(&self, path: &Path, bytes: &[u8]) {
         if std::fs::create_dir_all(&self.directory).is_err() {
             return;
         }
+        let replaced = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
         let partial = path.with_extension("partial");
         if std::fs::write(&partial, bytes).is_ok() && std::fs::rename(&partial, path).is_ok() {
-            let _ = self.trim();
+            self.count(bytes.len() as u64, replaced);
         } else {
             let _ = std::fs::remove_file(&partial);
         }
     }
 
-    fn trim(&self) -> Result<()> {
-        let mut files: Vec<(PathBuf, u64, SystemTime)> = self
-            .cached_files()?
-            .into_iter()
-            .filter_map(|path| {
-                let metadata = std::fs::metadata(&path).ok()?;
-                Some((path, metadata.len(), metadata.modified().ok()?))
-            })
-            .collect();
-        let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+    fn count(&self, added: u64, replaced: u64) {
+        let mut stored = self.stored();
+        let total = stored.map(|total| (total + added).saturating_sub(replaced));
+        *stored = match total {
+            Some(total) if total <= self.max_bytes => Some(total),
+            _ => self.trim().ok(),
+        };
+    }
+
+    fn trim(&self) -> Result<u64> {
+        let mut covers = self.cached_files()?;
+        let mut total: u64 = covers.iter().map(|cover| cover.size).sum();
         if total <= self.max_bytes {
-            return Ok(());
+            return Ok(total);
         }
 
-        files.sort_by_key(|(_, _, modified)| *modified);
-        for (path, size, _) in files {
+        covers.sort_by_key(|cover| cover.modified);
+        for cover in covers {
             if total <= self.max_bytes {
                 break;
             }
-            if std::fs::remove_file(&path).is_ok() {
-                total = total.saturating_sub(size);
+            if std::fs::remove_file(&cover.path).is_ok() {
+                total = total.saturating_sub(cover.size);
             }
         }
-        Ok(())
+        Ok(total)
     }
 
-    fn cached_files(&self) -> Result<Vec<PathBuf>> {
+    fn cached_files(&self) -> Result<Vec<CachedCover>> {
         let entries = match std::fs::read_dir(&self.directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
         };
         Ok(entries
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == FILE_EXTENSION)
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let metadata = entry.metadata().ok()?;
+                (path.extension()? == FILE_EXTENSION).then_some(CachedCover {
+                    path,
+                    size: metadata.len(),
+                    modified: metadata.modified().ok()?,
+                })
             })
             .collect())
     }
@@ -159,6 +197,18 @@ impl CoverCache {
         self.directory
             .join(format!("{:016x}.{FILE_EXTENSION}", fnv1a(url.as_bytes())))
     }
+}
+
+struct CachedCover {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+}
+
+fn age_of(path: &Path, now: SystemTime) -> Option<Duration> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+
+    Some(now.duration_since(modified).unwrap_or_default())
 }
 
 fn is_tmdb(url: &str) -> bool {
@@ -302,6 +352,7 @@ mod tests {
                 .fetch(TMDB, SystemTime::now() + DAY * 200, &offline)
                 .is_err()
         );
+        assert!(cache.cached_files().unwrap().is_empty());
     }
 
     #[test]
@@ -314,7 +365,7 @@ mod tests {
                 .fetch(TVMAZE, SystemTime::now(), &|_| Err(Error::ConnectionFailed))
                 .is_err()
         );
-        assert_eq!(cache.keep_only([]).unwrap(), 0);
+        assert_eq!(cache.keep_only([], SystemTime::now()).unwrap(), 0);
     }
 
     #[test]
@@ -345,10 +396,47 @@ mod tests {
                 .unwrap();
         }
 
-        assert_eq!(cache.keep_only([TVMAZE]).unwrap(), 1);
+        assert_eq!(cache.keep_only([TVMAZE], SystemTime::now()).unwrap(), 1);
         let offline = |_: &str| Err(Error::ConnectionFailed);
         assert!(cache.fetch(TVMAZE, SystemTime::now(), &offline).is_ok());
         assert!(cache.fetch(TMDB, SystemTime::now(), &offline).is_err());
+    }
+
+    #[test]
+    fn covers_past_their_sources_limit_are_removed_at_startup() {
+        let temporary = TempDir::new().unwrap();
+        let cache = cache(&temporary, 1_000_000);
+        for url in [TVMAZE, TMDB] {
+            cache
+                .fetch(url, SystemTime::now(), &|_| Ok(b"cover".to_vec()))
+                .unwrap();
+        }
+        let later = SystemTime::now() + DAY * 181;
+
+        assert_eq!(cache.keep_only([TVMAZE, TMDB], later).unwrap(), 1);
+        assert!(cache.cached(TVMAZE, later).is_some());
+    }
+
+    #[test]
+    fn the_folder_is_counted_once_and_then_kept_up_to_date() {
+        let temporary = TempDir::new().unwrap();
+        let cache = cache(&temporary, 100);
+        for number in 0..5 {
+            let url = format!("https://a.test/{number}");
+            cache
+                .fetch(&url, SystemTime::now(), &|_| Ok(vec![0; 10]))
+                .unwrap();
+        }
+        assert_eq!(*cache.stored(), Some(50));
+
+        cache
+            .fetch(TMDB, SystemTime::now(), &|_| Ok(vec![0; 10]))
+            .unwrap();
+        cache
+            .fetch(TMDB, SystemTime::now() + DAY * 151, &|_| Ok(vec![0; 30]))
+            .unwrap();
+
+        assert_eq!(*cache.stored(), Some(80));
     }
 
     #[test]

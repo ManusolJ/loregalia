@@ -37,7 +37,13 @@ GET /v1/games/search?q=...
 GET /v1/games/{id}
 ```
 
-`/healthz` reports the relay version and whether TMDB and IGDB credentials are configured.
+`/healthz` reports the relay version and whether TMDB and IGDB credentials are configured. While a
+source rejects its credentials it answers `503` with `"status":"credentials_rejected"` and names the
+source, so a revoked key turns the container unhealthy instead of failing in silence. It recovers with
+the next request that source accepts.
+
+Problems with a source or the cache are written to the container log, each at most once a minute with
+a count. Searches, IDs and addresses are never written.
 
 ## Deploy
 

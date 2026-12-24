@@ -38,10 +38,10 @@ impl PickState {
     }
 
     fn shown(&self) -> &[Suggestion] {
-        let start = (self.page * SHOWN).min(self.suggestions.len());
-        let end = (start + SHOWN).min(self.suggestions.len());
-
-        &self.suggestions[start..end]
+        self.suggestions
+            .chunks(SHOWN)
+            .nth(self.page)
+            .unwrap_or_default()
     }
 }
 

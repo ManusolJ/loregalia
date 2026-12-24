@@ -266,8 +266,9 @@ fn varied(mut choices: Vec<Choice<'_>>) -> Vec<Choice<'_>> {
     while !choices.is_empty() {
         let start = ordered.len() - ordered.len() % SHOWN;
         let worth = |choice: &Choice<'_>| {
-            let same = ordered[start..]
+            let same = ordered
                 .iter()
+                .skip(start)
                 .filter(|chosen| chosen.item.media_kind == choice.item.media_kind)
                 .count();
             choice.score - SAME_KIND * same as i32

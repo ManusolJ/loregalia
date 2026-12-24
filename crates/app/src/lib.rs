@@ -6,21 +6,22 @@ pub mod startup;
 pub mod theme;
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Pixels, Size, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Pixels, PlatformDisplay, Size,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use interprocess::local_socket::Listener;
 use loregalia_core::images::CoverCache;
 use loregalia_core::settings::Theme;
-use loregalia_core::window::{self, Area, Placement};
+use loregalia_core::window::{Area, Display, Placement};
 use loregalia_core::{Database, items};
 
-use crate::startup::{StorageState, record};
+use crate::shell::Shell;
+use crate::startup::StorageState;
 pub const APP_ID: &str = "com.manu.loregalia";
 
 const APP_TITLE: &str = "Loregalia";
@@ -52,7 +53,8 @@ pub fn use_cover_cache(storage: &StorageState, cx: &mut App) {
         if let Ok(database) = Database::open(&database_path)
             && let Ok(library) = items::all(&database)
         {
-            let _ = covers.keep_only(library.iter().filter_map(|item| item.cover_url.as_deref()));
+            let urls = library.iter().filter_map(|item| item.cover_url.as_deref());
+            let _ = covers.keep_only(urls, SystemTime::now());
         }
     })
     .detach();
@@ -77,24 +79,28 @@ pub fn focus_on_request(window: AnyWindowHandle, listener: Listener, cx: &mut Ap
                     let _ = cx.update_window(window, |_, window, _| window.activate_window());
                 }
                 Ok(false) => {}
-                Err(_) => break,
+                Err(_) => executor.timer(LISTEN_AGAIN_AFTER).await,
             }
         }
     })
     .detach();
 }
 
+const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(1);
 const MIN_WIDTH: f32 = 960.0;
 const MIN_HEIGHT: f32 = 600.0;
 
 pub fn window_options(saved: Option<Placement>, cx: &App) -> WindowOptions {
     let displays = cx.displays();
-    let areas: Vec<Area> = displays
+    let known: Vec<Display> = displays
         .iter()
-        .map(|display| area_of(display.bounds()))
+        .map(|display| Display {
+            area: area_of(display.bounds()),
+            id: identity(display.as_ref()),
+        })
         .collect();
     let restored = saved.and_then(|placement| {
-        let display = displays.get(placement.display_among(&areas)?)?;
+        let display = displays.get(placement.display_among(&known)?)?;
         Some((placement, display.id()))
     });
     let screen = restored
@@ -121,6 +127,10 @@ pub fn window_options(saved: Option<Placement>, cx: &App) -> WindowOptions {
         app_id: Some(APP_ID.to_owned()),
         ..Default::default()
     }
+}
+
+fn identity(display: &dyn PlatformDisplay) -> Option<u128> {
+    display.uuid().ok().map(|id| id.as_u128())
 }
 
 fn minimum_size(screen: Option<Size<Pixels>>) -> Size<Pixels> {
@@ -161,7 +171,7 @@ fn bounds_of(placement: Placement, minimum: Size<Pixels>) -> WindowBounds {
     }
 }
 
-pub fn placement_of(bounds: WindowBounds) -> Placement {
+pub fn placement_of(bounds: WindowBounds, display: Option<u128>) -> Placement {
     let (area, maximized) = match bounds {
         WindowBounds::Windowed(bounds) => (bounds, false),
         WindowBounds::Maximized(bounds) | WindowBounds::Fullscreen(bounds) => (bounds, true),
@@ -169,42 +179,27 @@ pub fn placement_of(bounds: WindowBounds) -> Placement {
     Placement {
         area: area_of(area),
         maximized,
+        display,
     }
 }
 
-pub fn save_placement_on_close(
-    storage: &StorageState,
-    log_path: Option<PathBuf>,
-    window: &mut Window,
-    cx: &App,
-) {
-    let StorageState::Ready(path) = storage.clone() else {
-        return;
-    };
-    let saving = Rc::new(Cell::new(false));
+pub fn finish_before_closing(shell: &Entity<Shell>, window: &mut Window, cx: &App) {
+    let shell = shell.downgrade();
+    let closing = Rc::new(Cell::new(false));
     window.on_window_should_close(cx, move |window, cx| {
-        if saving.replace(true) {
-            return true;
+        if closing.replace(true) {
+            return false;
         }
-        let placement = placement_of(window.window_bounds());
-        let path = path.clone();
-        let log_path = log_path.clone();
-        let handle = window.window_handle();
-        let task = cx.background_spawn(async move {
-            let database = Database::open(path)?;
-            window::set_placement(&database, placement)
-        });
-        cx.spawn(async move |cx| {
-            if let Err(error) = task.await {
-                record(
-                    &log_path,
-                    &format!("Could not save the window size: {error}"),
-                );
-            }
-            let _ = cx.update_window(handle, |_, window, _| window.remove_window());
-        })
-        .detach();
-        false
+        let display = window
+            .display(cx)
+            .and_then(|display| identity(display.as_ref()));
+        let placement = placement_of(window.window_bounds(), display);
+
+        shell
+            .update(cx, |shell, cx| {
+                shell.close_when_saved(placement, window, cx)
+            })
+            .is_err()
     });
 }
 
@@ -223,9 +218,8 @@ mod tests {
 
     #[test]
     fn a_closed_window_is_saved_with_its_restore_size() {
-        let saved = placement_of(WindowBounds::Maximized(bounds(
-            -1600.0, 20.0, 1400.0, 900.0,
-        )));
+        let maximized = WindowBounds::Maximized(bounds(-1600.0, 20.0, 1400.0, 900.0));
+        let saved = placement_of(maximized, Some(7));
 
         assert_eq!(
             saved,
@@ -236,11 +230,24 @@ mod tests {
                     width: 1400.0,
                     height: 900.0
                 },
-                maximized: true
+                maximized: true,
+                display: Some(7),
             }
         );
-        assert!(placement_of(WindowBounds::Fullscreen(bounds(0.0, 0.0, 1280.0, 800.0))).maximized);
-        assert!(!placement_of(WindowBounds::Windowed(bounds(0.0, 0.0, 1280.0, 800.0))).maximized);
+        assert!(
+            placement_of(
+                WindowBounds::Fullscreen(bounds(0.0, 0.0, 1280.0, 800.0)),
+                None
+            )
+            .maximized
+        );
+        assert!(
+            !placement_of(
+                WindowBounds::Windowed(bounds(0.0, 0.0, 1280.0, 800.0)),
+                None
+            )
+            .maximized
+        );
     }
 
     #[test]
@@ -249,7 +256,10 @@ mod tests {
             WindowBounds::Maximized(bounds(10.0, 20.0, 1300.0, 820.0)),
             WindowBounds::Windowed(bounds(2000.0, 40.0, 1024.0, 700.0)),
         ] {
-            assert_eq!(bounds_of(placement_of(closed), minimum_size(None)), closed);
+            assert_eq!(
+                bounds_of(placement_of(closed, None), minimum_size(None)),
+                closed
+            );
         }
     }
 
@@ -263,6 +273,7 @@ mod tests {
                 height: 200.0,
             },
             maximized: false,
+            display: None,
         };
 
         assert_eq!(

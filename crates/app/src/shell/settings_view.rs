@@ -100,28 +100,33 @@ impl Shell {
         self.keys_saved = None;
         let saved = keys.clone();
         let secrets = self.secrets.clone();
-        let task = cx.background_spawn(async move { keys.save(secrets.as_ref()) });
+        let removing = keys == keys::ApiKeys::default();
+        let keep_unread = self.keys_unread.is_some() && !removing;
+        let save = async move {
+            if keep_unread {
+                keys.save_filled(secrets.as_ref())
+            } else {
+                keys.save(secrets.as_ref())
+            }
+        };
 
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => {
-                        this.api_keys = saved;
-                        this.apply_keys();
-                        this.settings_error = None;
-                        this.keys_saved = Some(done);
-                    }
-                    Err(error) => {
-                        let message = format!("Could not save the keys: {error}");
-                        this.record(&message, cx);
-                        this.settings_error = Some(message);
-                    }
+        self.queued(cx, save, move |this, result, cx| {
+            match result {
+                Ok(()) => {
+                    this.api_keys = saved;
+                    this.keys_unread = None;
+                    this.apply_keys();
+                    this.settings_error = None;
+                    this.keys_saved = Some(done);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => {
+                    let message = format!("Could not save the keys: {error}");
+                    this.record(&message, cx);
+                    this.settings_error = Some(message);
+                }
+            }
+            cx.notify();
+        });
 
         cx.notify();
     }
@@ -156,6 +161,16 @@ impl Shell {
                     ),
             );
 
+        if let Some(reason) = &self.keys_unread {
+            section = section.child(Self::field_message(
+                "keys-unread",
+                format!(
+                    "The saved keys could not be read: {reason}. Saving here adds to them and \
+                     removes none."
+                ),
+                palette,
+            ));
+        }
         if let Some(inputs) = &self.key_inputs {
             section = section
                 .child(Self::labelled(
@@ -250,23 +265,18 @@ impl Shell {
             return;
         };
 
-        let task = cx.background_spawn(async move {
-            let database = Database::open(path)?;
-            settings::set_theme(&database, theme)
-        });
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        self.queued(
+            cx,
+            async move { settings::set_theme(&Database::open(path)?, theme) },
+            |this, result, cx| {
                 if let Err(error) = result {
                     let message = format!("Could not save the theme: {error}");
                     this.record(&message, cx);
                     this.settings_error = Some(message);
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
 
         cx.notify();
     }

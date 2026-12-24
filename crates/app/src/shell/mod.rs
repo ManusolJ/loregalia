@@ -7,6 +7,7 @@ mod items_view;
 mod lists_view;
 mod metadata_view;
 mod pick_view;
+mod queue;
 mod restore_view;
 mod roving;
 mod seasons_view;
@@ -29,7 +30,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    KeyBinding, Pixels, Role, ScrollHandle, TestSupportExt, Window, actions, div, img, px, rgb,
+    KeyBinding, Pixels, Role, ScrollHandle, Task, TestSupportExt, Window, actions, div, img, px,
+    rgb,
 };
 use loregalia_core::library::{self, Shelf};
 use loregalia_core::{
@@ -133,6 +135,9 @@ pub struct Shell {
     detail_focus: FocusHandle,
     confirm_focus: FocusHandle,
     refocus: Option<FocusHandle>,
+    writes: Option<Task<()>>,
+    searches: u64,
+    keys_unread: Option<String>,
     detail_scroll: ScrollHandle,
     cursor: Option<String>,
     nudge: Option<Nudge>,
@@ -240,7 +245,10 @@ impl Shell {
         secrets: Arc<dyn keys::SecretStore>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let api_keys = keys::ApiKeys::load(secrets.as_ref()).unwrap_or_default();
+        let (api_keys, keys_unread) = match keys::ApiKeys::load(secrets.as_ref()) {
+            Ok(api_keys) => (api_keys, None),
+            Err(error) => (keys::ApiKeys::default(), Some(error.to_string())),
+        };
         let mut shell = Self::new_with_services(
             storage,
             log_path,
@@ -250,6 +258,10 @@ impl Shell {
             cx,
         );
         shell.api_keys = api_keys;
+        if let Some(reason) = &keys_unread {
+            shell.record_now(&format!("Could not read the saved keys: {reason}"));
+        }
+        shell.keys_unread = keys_unread;
         shell.secrets = secrets;
         shell
     }
@@ -286,6 +298,9 @@ impl Shell {
             detail_focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle(),
             refocus: None,
+            writes: None,
+            searches: 0,
+            keys_unread: None,
             detail_scroll: ScrollHandle::new(),
             cursor: None,
             nudge: None,
@@ -369,14 +384,10 @@ impl Shell {
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
-        let task = cx.background_spawn(async move {
-            let database = Database::open(path)?;
-            settings::layout(&database)
-        });
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        self.queued(
+            cx,
+            async move { settings::layout(&Database::open(path)?) },
+            |this, result, cx| {
                 match result {
                     Ok(layout) => this.layout = layout,
                     Err(error) => {
@@ -384,9 +395,8 @@ impl Shell {
                     }
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn show(&mut self, screen: Screen) {
@@ -556,6 +566,10 @@ impl Shell {
         cx.notify();
     }
 
+    fn record_now(&self, message: &str) {
+        crate::startup::record(&self.log_path, message);
+    }
+
     fn record(&self, message: &str, cx: &mut Context<Self>) {
         let Some(path) = self.log_path.clone() else {
             return;
@@ -610,60 +624,54 @@ impl Shell {
         F: Future<Output = CoreResult<Snapshot>> + Send + 'static,
     {
         self.reloads.begin();
-        let task = cx.background_spawn(work);
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.loading = false;
-                let arrival = this.reloads.finish();
-                if let Err(error) = &result {
-                    let message = format!("{failure}: {error}");
-                    this.record(&message, cx);
-                    this.error = Some(message);
-                    this.batch_failed = true;
-                    if let Some(draft) = draft {
-                        this.give_back(draft, cx);
-                    }
+        self.queued(cx, work, move |this, result, cx| {
+            this.loading = false;
+            let arrival = this.reloads.finish();
+            if let Err(error) = &result {
+                let message = format!("{failure}: {error}");
+                this.record(&message, cx);
+                this.error = Some(message);
+                this.batch_failed = true;
+                if let Some(draft) = draft {
+                    this.give_back(draft, cx);
                 }
-                match (arrival, result) {
-                    (Arrival::LoadAgain, _) => this.reload(cx),
-                    (Arrival::Apply, Ok(snapshot)) => {
-                        if let Some(id) = this.selected.clone()
-                            && !snapshot.lists.iter().any(|list| list.id == id)
-                        {
-                            this.selected = None;
-                            this.close_editors();
-                        }
-                        if let Some(id) = this.detail.clone()
-                            && !snapshot.items.iter().any(|item| item.id == id)
-                        {
-                            this.detail = None;
-                        }
-                        this.lists = snapshot.lists;
-                        this.items = snapshot.items;
-                        this.statuses = snapshot.statuses;
-                        this.memberships = snapshot.memberships;
-                        this.tags = snapshot.tags;
-                        this.item_tags = snapshot.item_tags;
-                        this.list_tags = snapshot.list_tags;
-                        this.seasons = snapshot.seasons;
-                        this.forget_missing_tags();
-                        this.loaded = true;
-                        this.index_items(cx);
-                        this.reveal_moved();
-                        if !std::mem::take(&mut this.batch_failed) {
-                            this.error = None;
-                        }
-                        this.start_metadata_refresh(cx);
+            }
+            match (arrival, result) {
+                (Arrival::LoadAgain, _) => this.reload(cx),
+                (Arrival::Apply, Ok(snapshot)) => {
+                    if let Some(id) = this.selected.clone()
+                        && !snapshot.lists.iter().any(|list| list.id == id)
+                    {
+                        this.selected = None;
+                        this.close_editors();
                     }
-                    (Arrival::Apply, Err(_)) => this.batch_failed = false,
-                    (Arrival::Wait, _) => {}
+                    if let Some(id) = this.detail.clone()
+                        && !snapshot.items.iter().any(|item| item.id == id)
+                    {
+                        this.detail = None;
+                    }
+                    this.lists = snapshot.lists;
+                    this.items = snapshot.items;
+                    this.statuses = snapshot.statuses;
+                    this.memberships = snapshot.memberships;
+                    this.tags = snapshot.tags;
+                    this.item_tags = snapshot.item_tags;
+                    this.list_tags = snapshot.list_tags;
+                    this.seasons = snapshot.seasons;
+                    this.forget_missing_tags();
+                    this.loaded = true;
+                    this.index_items(cx);
+                    this.reveal_moved();
+                    if !std::mem::take(&mut this.batch_failed) {
+                        this.error = None;
+                    }
+                    this.start_metadata_refresh(cx);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                (Arrival::Apply, Err(_)) => this.batch_failed = false,
+                (Arrival::Wait, _) => {}
+            }
+            cx.notify();
+        });
     }
 
     fn selected_list(&self) -> Option<&lists::List> {

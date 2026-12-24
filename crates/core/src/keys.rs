@@ -50,6 +50,24 @@ impl ApiKeys {
         Ok(())
     }
 
+    pub fn save_filled(&self, store: &dyn SecretStore) -> Result<()> {
+        for (name, value) in self.filled() {
+            store.write(name, value)?;
+        }
+        Ok(())
+    }
+
+    fn filled(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            (TMDB_TOKEN, &self.tmdb_token),
+            (IGDB_CLIENT_ID, &self.igdb_client_id),
+            (IGDB_CLIENT_SECRET, &self.igdb_client_secret),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value.as_deref()?.trim())))
+        .filter(|(_, value)| !value.is_empty())
+    }
+
     pub fn tmdb_token(&self) -> Option<&str> {
         self.tmdb_token
             .as_deref()
@@ -234,7 +252,12 @@ pub fn adopt_file(path: &Path, store: &dyn SecretStore) -> Result<bool> {
     if !path.is_file() {
         return Ok(false);
     }
-    ApiKeys::load(&FileStore::new(path.to_path_buf()))?.save(store)?;
+    let found = ApiKeys::load(&FileStore::new(path.to_path_buf()))?;
+    for (name, value) in found.filled() {
+        if store.read(name)?.is_none() {
+            store.write(name, value)?;
+        }
+    }
     std::fs::remove_file(path)?;
     Ok(true)
 }
@@ -392,6 +415,50 @@ mod tests {
 
         assert_eq!(ApiKeys::load(&store).unwrap(), full_keys());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn adopting_a_keys_file_never_replaces_or_erases_a_stored_key() {
+        let temporary = TempDir::new().unwrap();
+        let path = temporary.path().join(FILE_NAME);
+        ApiKeys {
+            tmdb_token: Some("old".to_owned()),
+            igdb_client_id: Some("old-id".to_owned()),
+            igdb_client_secret: None,
+        }
+        .save(&FileStore::new(path.clone()))
+        .unwrap();
+        let store = MemoryStore::default();
+        store.write(super::TMDB_TOKEN, "current").unwrap();
+        store.write(super::IGDB_CLIENT_SECRET, "kept").unwrap();
+
+        assert!(adopt_file(&path, &store).unwrap());
+
+        assert_eq!(
+            ApiKeys::load(&store).unwrap(),
+            ApiKeys {
+                tmdb_token: Some("current".to_owned()),
+                igdb_client_id: Some("old-id".to_owned()),
+                igdb_client_secret: Some("kept".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn saving_only_filled_keys_erases_nothing() {
+        let store = MemoryStore::default();
+        full_keys().save(&store).unwrap();
+
+        ApiKeys {
+            tmdb_token: Some("new".to_owned()),
+            ..ApiKeys::default()
+        }
+        .save_filled(&store)
+        .unwrap();
+
+        let stored = ApiKeys::load(&store).unwrap();
+        assert_eq!(stored.tmdb_token.as_deref(), Some("new"));
+        assert_eq!(stored.igdb_client_id, full_keys().igdb_client_id);
     }
 
     #[test]

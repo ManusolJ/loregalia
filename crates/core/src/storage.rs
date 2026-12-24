@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use rusqlite::{Connection, ErrorCode, Params, Row, types::Type};
+use rusqlite::{Connection, ErrorCode, Params, Row, Transaction, TransactionBehavior, types::Type};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -280,6 +280,11 @@ impl Database {
 
     pub(crate) fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    pub(crate) fn transaction(&self) -> Result<Transaction<'_>> {
+        Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+            .map_err(Error::from)
     }
 
     pub(crate) fn select<T>(

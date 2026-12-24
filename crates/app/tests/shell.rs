@@ -8244,3 +8244,179 @@ fn without_a_working_database_nothing_is_asked(cx: &mut TestAppContext) {
 
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
+
+fn open_as_the_app_does(cx: &mut TestAppContext, path: &Path) -> Result<AnyWindowHandle> {
+    let storage = StorageState::Ready(path.to_path_buf());
+    let handle = cx.update(|cx| {
+        loregalia_app::init(cx, settings::Theme::Dark);
+        loregalia_app::use_cover_cache(&storage, cx);
+        let options = loregalia_app::window_options(None, cx);
+        let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
+            let shell = cx.new(|cx| {
+                let secrets = memory_secrets();
+                offline(Shell::new(
+                    storage,
+                    None,
+                    settings::Theme::Dark,
+                    secrets,
+                    cx,
+                ))
+            });
+            shell.update(cx, |shell, cx| shell.follow_system_theme(window, cx));
+            loregalia_app::finish_before_closing(&shell, window, cx);
+            shell
+        })?;
+
+        Result::<AnyWindowHandle>::Ok(window)
+    })?;
+    cx.run_until_parked();
+
+    Ok(handle)
+}
+
+fn close_window(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
+    gpui_kit::VisualTestContext::from_window(handle, cx).simulate_close()
+}
+
+#[gpui_kit::test]
+fn closing_right_after_a_change_saves_it_and_the_window_place(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_as_the_app_does(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-status-{}-movie-done", item.id), cx);
+    })
+    .unwrap();
+
+    assert!(!close_window(cx, handle));
+    assert_eq!(cx.windows().len(), 1);
+    cx.run_until_parked();
+
+    assert!(cx.windows().is_empty());
+    let database = Database::open(&path).unwrap();
+    let saved = items::get(&database, &item.id).unwrap().unwrap();
+    assert_eq!(saved.status_id, "movie-done");
+    let placement = loregalia_core::window::placement(&database).unwrap();
+    assert!(placement.is_some());
+}
+
+#[gpui_kit::test]
+fn a_window_closes_even_when_nothing_can_be_saved(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_as_the_app_does(cx, &path).unwrap();
+    break_database(&path).unwrap();
+
+    close_window(cx, handle);
+    cx.run_until_parked();
+
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_last_of_several_quick_choices_wins(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+        for status in ["done", "active", "paused", "planned", "dropped"] {
+            window.click(format!("item-status-{}-movie-{status}", item.id), cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let saved = items::get(&Database::open(&path).unwrap(), &item.id).unwrap();
+    assert_eq!(saved.unwrap().status_id, "movie-dropped");
+}
+
+#[gpui_kit::test]
+fn results_of_a_cancelled_search_never_reach_the_next_form(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let search: MetadataSearch = Arc::new(|_, query| {
+        Ok(vec![Candidate {
+            external_id: if query == "dune" { "1" } else { "2" }.to_owned(),
+            ..found_movie()
+        }])
+    });
+    let handle = open_shell_with_search(
+        cx,
+        size(px(1280.0), px(800.0)),
+        StorageState::Ready(path),
+        None,
+        search,
+    )
+    .unwrap();
+    cx.run_until_parked();
+    for query in ["dune", "arrival"] {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("add-item", cx);
+            window.render_frame(cx);
+            window.input(query, cx);
+            window.press("enter", cx);
+            if query == "dune" {
+                window.press("escape", cx);
+            }
+        })
+        .unwrap();
+    }
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("search-result-tmdb-2").visible());
+        assert!(window.try_find("search-result-tmdb-1").is_none());
+    })
+    .unwrap();
+}
+
+struct UnreadableStore(keys::MemoryStore);
+
+impl keys::SecretStore for UnreadableStore {
+    fn read(&self, _name: &str) -> CoreResult<Option<String>> {
+        Err(Error::SecretStore("locked".to_owned()))
+    }
+
+    fn write(&self, name: &str, secret: &str) -> CoreResult<()> {
+        self.0.write(name, secret)
+    }
+
+    fn erase(&self, name: &str) -> CoreResult<()> {
+        self.0.erase(name)
+    }
+}
+
+#[gpui_kit::test]
+fn keys_that_could_not_be_read_are_explained_and_never_erased(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let store = Arc::new(UnreadableStore(keys::MemoryStore::default()));
+    keys::SecretStore::write(store.as_ref(), "igdb_client_id", "kept").unwrap();
+    let handle = open_shell_with_secrets(cx, StorageState::Ready(path), store.clone()).unwrap();
+    cx.run_until_parked();
+    click(cx, handle, "settings-button").unwrap();
+    assert!(
+        label_of(cx, handle, "keys-unread")
+            .unwrap()
+            .contains("locked")
+    );
+
+    click(cx, handle, "tmdb-key-input").unwrap();
+    cx.simulate_input(handle, "new-token");
+    click(cx, handle, "save-keys").unwrap();
+
+    let stored = keys::ApiKeys::load(&store.0).unwrap();
+    assert_eq!(stored.tmdb_token.as_deref(), Some("new-token"));
+    assert_eq!(stored.igdb_client_id.as_deref(), Some("kept"));
+}

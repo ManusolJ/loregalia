@@ -123,12 +123,11 @@ impl Shell {
         cx.notify();
 
         let backup = pending.backup;
-        cx.spawn(async move |this, cx| {
-            let chosen = backup.clone();
-            let outcome = cx
-                .background_spawn(async move { restore::restore(&library, &chosen) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
+        let chosen = backup.clone();
+        self.queued(
+            cx,
+            async move { restore::restore(&library, &chosen) },
+            move |this, outcome, cx| {
                 match outcome {
                     Ok(restored) => {
                         let kept = restored.previous.display().to_string();
@@ -151,9 +150,8 @@ impl Shell {
                     }
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     pub(super) fn restore_button(&self, cx: &mut Context<Self>) -> Button {

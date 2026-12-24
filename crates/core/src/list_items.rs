@@ -130,6 +130,7 @@ fn swap(
 }
 
 pub fn move_up(database: &Database, list_id: &str, item_id: &str) -> Result<bool> {
+    let transaction = database.transaction()?;
     let Some(position) = position(database, list_id, item_id)? else {
         return Ok(false);
     };
@@ -145,11 +146,13 @@ pub fn move_up(database: &Database, list_id: &str, item_id: &str) -> Result<bool
         &previous_id,
         previous_position,
     )?;
+    transaction.commit()?;
 
     Ok(true)
 }
 
 pub fn move_down(database: &Database, list_id: &str, item_id: &str) -> Result<bool> {
+    let transaction = database.transaction()?;
     let Some(position) = position(database, list_id, item_id)? else {
         return Ok(false);
     };
@@ -165,6 +168,7 @@ pub fn move_down(database: &Database, list_id: &str, item_id: &str) -> Result<bo
         &next_id,
         next_position,
     )?;
+    transaction.commit()?;
 
     Ok(true)
 }

@@ -22,14 +22,17 @@ fn main() {
         theme,
         window,
         damaged_library,
-    } = prepare();
+    } = match instance {
+        Ok(Instance::Unreachable) => Startup::already_running(),
+        _ => prepare(),
+    };
     if let StorageState::Failed(message) = &storage {
         eprintln!("{message}");
     }
     let secrets = open_secrets(&storage, &log_path);
     let listener = match instance {
         Ok(Instance::Primary(listener)) => Some(listener),
-        Ok(Instance::Secondary) => None,
+        Ok(Instance::Secondary | Instance::Unreachable) => None,
         Err(error) => {
             record(
                 &log_path,
@@ -57,13 +60,15 @@ fn main() {
 
             let options = loregalia_app::window_options(window, cx);
             match gpui_kit::open_window(options, cx, |window, cx| {
-                loregalia_app::save_placement_on_close(&storage, log_path.clone(), window, cx);
-                cx.new(|cx| {
+                let shell = cx.new(|cx| {
                     let mut shell = Shell::new(storage, log_path, theme, secrets, cx);
                     shell.offer_restore(damaged_library);
                     shell.check_for_updates(Arc::new(updates::latest), cx);
+                    shell.follow_system_theme(window, cx);
                     shell
-                })
+                });
+                loregalia_app::finish_before_closing(&shell, window, cx);
+                shell
             }) {
                 Ok((window, _)) => {
                     if let Some(listener) = listener {

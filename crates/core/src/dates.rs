@@ -10,7 +10,7 @@ pub fn today() -> String {
         .and_then(|connection| {
             connection.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))
         })
-        .unwrap_or_else(|_| log::timestamp(SystemTime::now())[..10].to_owned())
+        .unwrap_or_else(|_| log::date(SystemTime::now()))
 }
 
 pub fn days_between(from: &str, to: &str) -> Option<i64> {

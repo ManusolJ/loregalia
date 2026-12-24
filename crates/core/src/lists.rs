@@ -96,8 +96,8 @@ mod tests {
 
         assert_eq!(list.created_at.len(), 24);
         assert!(list.created_at.ends_with('Z'));
-        assert_eq!(&list.created_at[10..11], "T");
-        assert_eq!(&list.created_at[19..20], ".");
+        assert_eq!(list.created_at.get(10..11), Some("T"));
+        assert_eq!(list.created_at.get(19..20), Some("."));
     }
 
     #[test]

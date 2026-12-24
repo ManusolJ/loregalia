@@ -1,9 +1,7 @@
 use crate::export::{self, Format, Library};
 use crate::storage::Database;
 use crate::{Error, Result, dates};
-use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
-};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -115,10 +113,22 @@ fn open_backup(chosen: &Path) -> Result<Connection> {
 }
 
 fn replace_contents(library_path: &Path, staged: &Path) -> Result<PathBuf> {
+    let name = staged
+        .to_str()
+        .ok_or_else(|| std::io::Error::from(ErrorKind::InvalidFilename))?;
     let database = Database::open(library_path)?;
+    let library = database.connection();
+    library.execute("ATTACH DATABASE ?1 AS backup", [name])?;
+    let transaction = database.transaction()?;
+
     let previous = kept_path(library_path, "before-restore");
-    let replaced = export::verified_copy(database.connection(), &previous)
-        .and_then(|()| copy_tables(database.connection(), staged));
+    let replaced = keep_copy(library_path, &previous)
+        .and_then(|()| {
+            transaction
+                .execute_batch(REPLACE_CONTENTS)
+                .map_err(Error::from)
+        })
+        .and_then(|()| transaction.commit().map_err(Error::from));
     if let Err(error) = replaced {
         if !error.is_damage() {
             remove(&previous);
@@ -129,17 +139,10 @@ fn replace_contents(library_path: &Path, staged: &Path) -> Result<PathBuf> {
     Ok(previous)
 }
 
-fn copy_tables(library: &Connection, staged: &Path) -> Result<()> {
-    let name = staged
-        .to_str()
-        .ok_or_else(|| std::io::Error::from(ErrorKind::InvalidFilename))?;
-    library.execute("ATTACH DATABASE ?1 AS backup", [name])?;
-    let transaction = Transaction::new_unchecked(library, TransactionBehavior::Immediate)?;
-    transaction.execute_batch(REPLACE_CONTENTS)?;
-    transaction.commit()?;
-    library.execute("DETACH DATABASE backup", [])?;
+fn keep_copy(library_path: &Path, previous: &Path) -> Result<()> {
+    let reader = Connection::open_with_flags(library_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
 
-    Ok(())
+    export::verified_copy(&reader, previous)
 }
 
 fn swap(library_path: &Path, staged: &Path) -> Result<PathBuf> {

@@ -227,8 +227,9 @@ impl Shell {
             return;
         }
 
-        editor.search_request += 1;
-        let request = editor.search_request;
+        self.searches += 1;
+        let request = self.searches;
+        editor.search_request = request;
         let kind = editor.kind;
         editor.search = SearchStatus::Searching;
         let search = self.metadata_search.clone();

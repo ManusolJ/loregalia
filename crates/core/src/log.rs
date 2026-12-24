@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LOG_FILE: &str = "loregalia.log";
+const DATE_LENGTH: usize = "2026-12-24".len();
 pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
 pub fn path_in(directory: &Path) -> PathBuf {
@@ -39,6 +40,12 @@ pub fn timestamp(time: SystemTime) -> String {
     let second = seconds_of_day % 60;
 
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{milliseconds:03}Z")
+}
+
+pub fn date(time: SystemTime) -> String {
+    let mut date = timestamp(time);
+    date.truncate(DATE_LENGTH);
+    date
 }
 
 fn rotate_if_full(path: &Path) -> Result<()> {

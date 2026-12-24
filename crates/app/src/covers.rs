@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, ImageCache, ImageCacheError, ImageCacheItem, RenderImage, Resource, Window};
 
 pub const MOST_COVERS: usize = 256;
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
 pub struct CoverImages {
@@ -14,6 +16,21 @@ pub struct CoverImages {
 struct Entry {
     image: ImageCacheItem,
     used: u64,
+    started: Instant,
+}
+
+impl Entry {
+    fn new(resource: &Resource, used: u64, cx: &mut App) -> Self {
+        Self {
+            image: ImageCacheItem::new(resource, cx),
+            used,
+            started: Instant::now(),
+        }
+    }
+
+    fn is_worth_another_try(&self) -> bool {
+        self.started.elapsed() >= TRY_AGAIN_AFTER && matches!(self.image.get(), Some(Err(_)))
+    }
 }
 
 impl CoverImages {
@@ -46,10 +63,10 @@ impl ImageCache for CoverImages {
         let entry = self
             .entries
             .entry(resource.clone())
-            .or_insert_with(|| Entry {
-                image: ImageCacheItem::new(resource, cx),
-                used,
-            });
+            .or_insert_with(|| Entry::new(resource, used, cx));
+        if entry.is_worth_another_try() {
+            *entry = Entry::new(resource, used, cx);
+        }
         entry.used = used;
         let image = entry.image.use_image(window);
         self.evict_oldest(window, cx);

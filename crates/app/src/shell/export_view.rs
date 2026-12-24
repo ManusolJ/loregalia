@@ -45,37 +45,50 @@ impl Shell {
         let name = format.file_name(&dates::today());
         let chosen = cx.prompt_for_new_path(&documents_folder(), Some(&name));
         cx.spawn(async move |this, cx| {
-            let status = match chosen.await {
-                Ok(Ok(Some(path))) => {
-                    let target = path.clone();
-                    let outcome = cx
-                        .background_spawn(async move { export::save(&library, format, &target) })
-                        .await;
-                    Some(match outcome {
-                        Ok(saved) => TransferStatus::Done(format!(
-                            "Saved {} to {}",
-                            counted(saved.items, "item"),
-                            saved.path.display()
-                        )),
-                        Err(error) => {
-                            TransferStatus::Failed(export::failure_message(&error, &path))
-                        }
-                    })
+            let chosen = chosen.await;
+            let _ = this.update(cx, |this, cx| match chosen {
+                Ok(Ok(Some(path))) => this.save_export(library, format, path, cx),
+                Ok(Ok(None)) => this.finish_transfer(None, cx),
+                Ok(Err(_)) | Err(_) => {
+                    let failed = "Could not open the save dialog. Try again.".to_owned();
+                    this.finish_transfer(Some(TransferStatus::Failed(failed)), cx);
                 }
-                Ok(Ok(None)) => None,
-                Ok(Err(_)) | Err(_) => Some(TransferStatus::Failed(
-                    "Could not open the save dialog. Try again.".to_owned(),
-                )),
-            };
-            let _ = this.update(cx, |this, cx| {
-                if let Some(TransferStatus::Failed(message)) = &status {
-                    this.record(message, cx);
-                }
-                this.transfer = status;
-                cx.notify();
             });
         })
         .detach();
+    }
+
+    fn save_export(
+        &mut self,
+        library: PathBuf,
+        format: Format,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let target = path.clone();
+        self.queued(
+            cx,
+            async move { export::save(&library, format, &target) },
+            move |this, outcome, cx| {
+                let status = match outcome {
+                    Ok(saved) => TransferStatus::Done(format!(
+                        "Saved {} to {}",
+                        counted(saved.items, "item"),
+                        saved.path.display()
+                    )),
+                    Err(error) => TransferStatus::Failed(export::failure_message(&error, &path)),
+                };
+                this.finish_transfer(Some(status), cx);
+            },
+        );
+    }
+
+    fn finish_transfer(&mut self, status: Option<TransferStatus>, cx: &mut Context<Self>) {
+        if let Some(TransferStatus::Failed(message)) = &status {
+            self.record(message, cx);
+        }
+        self.transfer = status;
+        cx.notify();
     }
 
     pub(super) fn export_section(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
