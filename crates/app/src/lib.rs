@@ -1,3 +1,4 @@
+pub mod covers;
 pub mod http;
 pub mod shell;
 pub mod single_instance;
@@ -10,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Pixels, TitlebarOptions, Window, WindowBounds,
+    AnyWindowHandle, App, AppContext, Bounds, Pixels, Size, TitlebarOptions, Window, WindowBounds,
     WindowOptions, point, px, size,
 };
 use interprocess::local_socket::Listener;
@@ -96,8 +97,13 @@ pub fn window_options(saved: Option<Placement>, cx: &App) -> WindowOptions {
         let display = displays.get(placement.display_among(&areas)?)?;
         Some((placement, display.id()))
     });
+    let screen = restored
+        .and_then(|(_, id)| displays.iter().find(|display| display.id() == id).cloned())
+        .or_else(|| cx.primary_display())
+        .map(|display| display.visible_bounds().size);
+    let minimum = minimum_size(screen);
     let (window_bounds, display_id) = match restored {
-        Some((placement, display)) => (bounds_of(placement), Some(display)),
+        Some((placement, display)) => (bounds_of(placement, minimum), Some(display)),
         None => (
             WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(800.0)), cx)),
             None,
@@ -107,7 +113,7 @@ pub fn window_options(saved: Option<Placement>, cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(window_bounds),
         display_id,
-        window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
+        window_min_size: Some(minimum),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_TITLE.into()),
             ..Default::default()
@@ -115,6 +121,17 @@ pub fn window_options(saved: Option<Placement>, cx: &App) -> WindowOptions {
         app_id: Some(APP_ID.to_owned()),
         ..Default::default()
     }
+}
+
+fn minimum_size(screen: Option<Size<Pixels>>) -> Size<Pixels> {
+    let wanted = size(px(MIN_WIDTH), px(MIN_HEIGHT));
+
+    screen.map_or(wanted, |screen| {
+        size(
+            wanted.width.min(screen.width),
+            wanted.height.min(screen.height),
+        )
+    })
 }
 
 fn area_of(bounds: Bounds<Pixels>) -> Area {
@@ -126,7 +143,7 @@ fn area_of(bounds: Bounds<Pixels>) -> Area {
     }
 }
 
-fn bounds_of(placement: Placement) -> WindowBounds {
+fn bounds_of(placement: Placement, minimum: Size<Pixels>) -> WindowBounds {
     let Area {
         x,
         y,
@@ -135,7 +152,7 @@ fn bounds_of(placement: Placement) -> WindowBounds {
     } = placement.area;
     let bounds = Bounds {
         origin: point(px(x), px(y)),
-        size: size(px(width.max(MIN_WIDTH)), px(height.max(MIN_HEIGHT))),
+        size: size(px(width).max(minimum.width), px(height).max(minimum.height)),
     };
     if placement.maximized {
         WindowBounds::Maximized(bounds)
@@ -193,7 +210,7 @@ pub fn save_placement_on_close(
 
 #[cfg(test)]
 mod tests {
-    use super::{bounds_of, placement_of};
+    use super::{bounds_of, minimum_size, placement_of};
     use gpui_kit::{Bounds, WindowBounds, point, px, size};
     use loregalia_core::window::{Area, Placement};
 
@@ -232,7 +249,7 @@ mod tests {
             WindowBounds::Maximized(bounds(10.0, 20.0, 1300.0, 820.0)),
             WindowBounds::Windowed(bounds(2000.0, 40.0, 1024.0, 700.0)),
         ] {
-            assert_eq!(bounds_of(placement_of(closed)), closed);
+            assert_eq!(bounds_of(placement_of(closed), minimum_size(None)), closed);
         }
     }
 
@@ -249,8 +266,20 @@ mod tests {
         };
 
         assert_eq!(
-            bounds_of(tiny),
+            bounds_of(tiny, minimum_size(None)),
             WindowBounds::Windowed(bounds(0.0, 0.0, 960.0, 600.0))
+        );
+    }
+
+    #[test]
+    fn the_smallest_window_always_fits_the_screen() {
+        assert_eq!(
+            minimum_size(Some(size(px(960.0), px(492.0)))),
+            size(px(960.0), px(492.0))
+        );
+        assert_eq!(
+            minimum_size(Some(size(px(1920.0), px(1032.0)))),
+            size(px(960.0), px(600.0))
         );
     }
 }

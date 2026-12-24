@@ -165,11 +165,9 @@ impl Shell {
                     "Sort",
                     Self::segmented(
                         library::Sort::ALL.map(|sort| {
-                            Button::new(format!("library-sort-{}", sort.key()))
-                                .ghost()
+                            let chosen = self.find.sort == sort;
+                            Self::segment(format!("library-sort-{}", sort.key()), chosen, palette)
                                 .label(sort.label(shelf))
-                                .selected(self.find.sort == sort)
-                                .toggled(self.find.sort == sort)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.find.sort = sort;
                                     this.viewport.to_top();
@@ -244,6 +242,7 @@ impl Shell {
         Self::empty_panel(
             EmptyPanel {
                 id: "no-matches",
+                role: Role::Status,
                 icon: IconName::SearchX,
                 message: "No matches".to_owned(),
                 hint: "Try fewer words or fewer tags.",

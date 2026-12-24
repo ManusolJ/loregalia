@@ -1,5 +1,5 @@
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Selectable, button::Button};
+use gpui_kit::component::{Selectable, button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, Role, TestSupportExt, Window, div, px, rgb,
@@ -11,10 +11,31 @@ use super::{Screen, Shell};
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
+const REMOVE_KEYS: &str = "Remove the saved keys?";
+
 pub(super) struct KeyInputs {
     tmdb: Entity<InputState>,
     igdb_client_id: Entity<InputState>,
     igdb_client_secret: Entity<InputState>,
+}
+
+impl KeyInputs {
+    fn filled(keys: &keys::ApiKeys, window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let mut input = |value: &Option<String>, secret: bool| {
+            let value = value.clone().unwrap_or_default();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(secret)
+                    .default_value(value)
+            })
+        };
+
+        Self {
+            tmdb: input(&keys.tmdb_token, true),
+            igdb_client_id: input(&keys.igdb_client_id, false),
+            igdb_client_secret: input(&keys.igdb_client_secret, true),
+        }
+    }
 }
 
 fn non_empty(value: &str) -> Option<String> {
@@ -34,23 +55,9 @@ impl Shell {
         if !matches!(self.transfer, Some(super::TransferStatus::Working(_))) {
             self.transfer = None;
         }
-        self.key_inputs = Some(KeyInputs {
-            tmdb: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("TMDB API key")
-                    .default_value(self.api_keys.tmdb_token.clone().unwrap_or_default())
-            }),
-            igdb_client_id: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("IGDB Client ID")
-                    .default_value(self.api_keys.igdb_client_id.clone().unwrap_or_default())
-            }),
-            igdb_client_secret: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("IGDB Client Secret")
-                    .default_value(self.api_keys.igdb_client_secret.clone().unwrap_or_default())
-            }),
-        });
+        self.keys_saved = None;
+        self.confirm_remove_keys = false;
+        self.key_inputs = Some(KeyInputs::filled(&self.api_keys, window, cx));
         cx.notify();
     }
 
@@ -65,20 +72,32 @@ impl Shell {
                 igdb_client_secret: non_empty(inputs.igdb_client_secret.read(cx).value().trim()),
             }
         };
-        self.persist_keys(keys, cx);
+        self.persist_keys(keys, "Keys saved", cx);
+    }
+
+    fn ask_to_remove_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys_saved = None;
+        self.confirm_remove_keys = true;
+        self.confirm_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn keep_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_remove_keys = false;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
     }
 
     pub(super) fn remove_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.key_inputs = Some(KeyInputs {
-            tmdb: cx.new(|cx| InputState::new(window, cx).placeholder("TMDB API key")),
-            igdb_client_id: cx.new(|cx| InputState::new(window, cx).placeholder("IGDB Client ID")),
-            igdb_client_secret: cx
-                .new(|cx| InputState::new(window, cx).placeholder("IGDB Client Secret")),
-        });
-        self.persist_keys(keys::ApiKeys::default(), cx);
+        self.confirm_remove_keys = false;
+        self.focus_handle.focus(window, cx);
+        let none = keys::ApiKeys::default();
+        self.key_inputs = Some(KeyInputs::filled(&none, window, cx));
+        self.persist_keys(none, "Keys removed", cx);
     }
 
-    fn persist_keys(&mut self, keys: keys::ApiKeys, cx: &mut Context<Self>) {
+    fn persist_keys(&mut self, keys: keys::ApiKeys, done: &'static str, cx: &mut Context<Self>) {
+        self.keys_saved = None;
         let saved = keys.clone();
         let secrets = self.secrets.clone();
         let task = cx.background_spawn(async move { keys.save(secrets.as_ref()) });
@@ -91,6 +110,7 @@ impl Shell {
                         this.api_keys = saved;
                         this.apply_keys();
                         this.settings_error = None;
+                        this.keys_saved = Some(done);
                     }
                     Err(error) => {
                         let message = format!("Could not save the keys: {error}");
@@ -137,42 +157,86 @@ impl Shell {
             );
 
         if let Some(inputs) = &self.key_inputs {
-            let mut actions = div().flex().gap_2().child(
-                Button::new("save-keys")
-                    .label("Save keys")
-                    .on_click(cx.listener(|this, _, _, cx| this.save_keys(cx))),
-            );
-            if self.api_keys.tmdb_token.is_some()
-                || self.api_keys.igdb_client_id.is_some()
-                || self.api_keys.igdb_client_secret.is_some()
-            {
-                actions = actions.child(
-                    Button::new("remove-keys")
-                        .label("Remove")
-                        .on_click(cx.listener(|this, _, window, cx| this.remove_keys(window, cx))),
-                );
-            }
-
             section = section
-                .child(
+                .child(Self::labelled(
+                    "TMDB API key",
                     Input::new(&inputs.tmdb)
                         .id("tmdb-key-input")
-                        .aria_label("TMDB API key"),
-                )
-                .child(
+                        .aria_label("TMDB API key")
+                        .mask_toggle(),
+                    palette,
+                ))
+                .child(Self::labelled(
+                    "IGDB client ID",
                     Input::new(&inputs.igdb_client_id)
                         .id("igdb-client-id-input")
                         .aria_label("IGDB Client ID"),
-                )
-                .child(
+                    palette,
+                ))
+                .child(Self::labelled(
+                    "IGDB client secret",
                     Input::new(&inputs.igdb_client_secret)
                         .id("igdb-client-secret-input")
-                        .aria_label("IGDB Client Secret"),
-                )
-                .child(actions);
+                        .aria_label("IGDB Client Secret")
+                        .mask_toggle(),
+                    palette,
+                ))
+                .child(self.key_actions(cx))
+                .children(self.keys_saved.map(|message| {
+                    div()
+                        .id("keys-message")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(message)
+                        .text_xs()
+                        .text_color(rgb(palette.status_done))
+                        .child(message)
+                }));
         }
 
         section.into_any_element()
+    }
+
+    fn key_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.confirm_remove_keys {
+            return div()
+                .id("remove-keys-confirmation")
+                .role(Role::Alert)
+                .test_support()
+                .aria_label(REMOVE_KEYS)
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(REMOVE_KEYS)
+                .child(
+                    Button::new("cancel-remove-keys")
+                        .label("Cancel")
+                        .track_focus(&self.confirm_focus)
+                        .on_click(cx.listener(|this, _, window, cx| this.keep_keys(window, cx))),
+                )
+                .child(
+                    Button::new("confirm-remove-keys")
+                        .label("Remove")
+                        .danger()
+                        .on_click(cx.listener(|this, _, window, cx| this.remove_keys(window, cx))),
+                )
+                .into_any_element();
+        }
+
+        div()
+            .flex()
+            .gap_2()
+            .child(
+                Button::new("save-keys")
+                    .label("Save keys")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_keys(cx))),
+            )
+            .when(self.api_keys != keys::ApiKeys::default(), |actions| {
+                actions.child(Button::new("remove-keys").label("Remove").on_click(
+                    cx.listener(|this, _, window, cx| this.ask_to_remove_keys(window, cx)),
+                ))
+            })
+            .into_any_element()
     }
 
     pub(super) fn set_theme(&mut self, theme: settings::Theme, cx: &mut Context<Self>) {
@@ -261,6 +325,7 @@ impl Shell {
                                 Button::new(format!("theme-{}", theme.key()))
                                     .label(theme.label())
                                     .selected(self.theme == theme)
+                                    .toggled(self.theme == theme)
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| {
                                             this.set_theme(theme, cx)

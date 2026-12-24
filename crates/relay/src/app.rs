@@ -33,6 +33,7 @@ const MAX_CACHE_ENTRIES: usize = 20_000;
 const MAX_QUERY_CHARS: usize = 100;
 const MAX_ID_DIGITS: usize = 20;
 const QUEUE_WAIT: Duration = Duration::from_secs(8);
+const ANSWER_WITHIN: Duration = Duration::from_secs(8);
 const TMDB_OPEN_REQUESTS: usize = 20;
 const TMDB_SPACING: Duration = Duration::from_millis(50);
 const IGDB_OPEN_REQUESTS: usize = 8;
@@ -182,7 +183,7 @@ async fn movie_details(
         &state,
         format!("tmdb:movie:{DETAILS_VERSION}:{id}"),
         now,
-        |candidate| details_ttl(candidate, &today),
+        move |candidate| details_ttl(candidate, &today),
         async move {
             let upstream = upstream.ok_or(RelayError::NotConfigured)?;
             throttle
@@ -242,7 +243,7 @@ async fn game_details(
         &state,
         format!("igdb:game:{DETAILS_VERSION}:{id}"),
         now,
-        |candidate| details_ttl(candidate, &today),
+        move |candidate| details_ttl(candidate, &today),
         async move {
             let upstream = upstream.ok_or(RelayError::NotConfigured)?;
             let game = throttle
@@ -289,55 +290,54 @@ async fn cached<T>(
     state: &AppState,
     key: String,
     now: i64,
-    ttl_seconds: impl Fn(&T) -> i64,
-    fetch: impl Future<Output = Result<T, RelayError>>,
+    ttl_seconds: impl Fn(&T) -> i64 + Send + 'static,
+    fetch: impl Future<Output = Result<T, RelayError>> + Send + 'static,
 ) -> Result<T, RelayError>
 where
-    T: Serialize + DeserializeOwned,
+    T: Serialize + DeserializeOwned + Send + 'static,
 {
-    if let Some(body) = cache_get(&state.cache, &key, now).await?
+    if let Some(body) = cache_get(&state.cache, &key, now).await
         && let Ok(value) = serde_json::from_str::<T>(&body)
     {
         return Ok(value);
     }
 
     let cache = state.cache.clone();
-    let body = state
-        .in_flight
-        .run(&key, async {
-            let value = fetch.await?;
-            let body = serde_json::to_string(&value).map_err(|_| RelayError::Internal)?;
-            cache_put(&cache, &key, &body, now + ttl_seconds(&value), now).await?;
-            Ok(body)
-        })
-        .await?;
+    let stored_key = key.clone();
+    let answer = state.in_flight.run(&key, async move {
+        let value = fetch.await?;
+        let body = serde_json::to_string(&value).map_err(|_| RelayError::Internal)?;
+        let expires_at = now + ttl_seconds(&value);
+        cache_put(cache, stored_key, body.clone(), expires_at, now).await;
+        Ok(body)
+    });
+    let body = tokio::time::timeout(ANSWER_WITHIN, answer)
+        .await
+        .map_err(|_| RelayError::UpstreamBusy)??;
 
     serde_json::from_str(&body).map_err(|_| RelayError::Internal)
 }
 
-async fn cache_get(cache: &Arc<Cache>, key: &str, now: i64) -> Result<Option<String>, RelayError> {
+async fn cache_get(cache: &Arc<Cache>, key: &str, now: i64) -> Option<String> {
     let cache = cache.clone();
     let key = key.to_owned();
-    tokio::task::spawn_blocking(move || cache.get(&key, now))
-        .await
-        .map_err(|_| RelayError::Internal)?
-        .map_err(|_| RelayError::Cache)
+    match tokio::task::spawn_blocking(move || cache.get(&key, now)).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(error)) => {
+            eprintln!("cache read failed: {error}");
+            None
+        }
+        Err(_) => None,
+    }
 }
 
-async fn cache_put(
-    cache: &Arc<Cache>,
-    key: &str,
-    body: &str,
-    expires_at: i64,
-    now: i64,
-) -> Result<(), RelayError> {
-    let cache = cache.clone();
-    let key = key.to_owned();
-    let body = body.to_owned();
-    tokio::task::spawn_blocking(move || cache.put(&key, &body, expires_at, now, MAX_CACHE_ENTRIES))
-        .await
-        .map_err(|_| RelayError::Internal)?
-        .map_err(|_| RelayError::Cache)
+async fn cache_put(cache: Arc<Cache>, key: String, body: String, expires_at: i64, now: i64) {
+    let stored = tokio::task::spawn_blocking(move || {
+        cache.put(&key, &body, expires_at, now, MAX_CACHE_ENTRIES)
+    });
+    if let Ok(Err(error)) = stored.await {
+        eprintln!("cache write failed: {error}");
+    }
 }
 
 fn admit(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<i64, RelayError> {
@@ -971,5 +971,56 @@ mod tests {
         assert_eq!(ttl(Some("2021-09-15"), Some(2021)), 30 * 86_400);
         assert_eq!(ttl(None, Some(2021)), 30 * 86_400);
         assert_eq!(super::date_of(1_795_564_800), "2026-11-25");
+    }
+
+    #[tokio::test]
+    async fn a_broken_cache_does_not_fail_the_request() {
+        let cache = Cache::open_in_memory().unwrap();
+        cache.drop_table_for_test();
+        let state = AppState::with_tmdb(
+            config(&[("TMDB_TOKEN", "token")]),
+            cache,
+            Some(Arc::new(FakeTmdb::ok())),
+        );
+
+        assert_eq!(
+            search(state, "dune").await.unwrap().results,
+            vec![candidate()]
+        );
+    }
+
+    struct LingeringTmdb;
+
+    impl TmdbUpstream for LingeringTmdb {
+        fn search(&self, _query: String) -> UpstreamResult<Vec<Candidate>> {
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                Ok(vec![candidate()])
+            })
+        }
+
+        fn details(&self, _id: String) -> UpstreamResult<Candidate> {
+            Box::pin(async { Ok(candidate()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_cached_even_when_the_app_stopped_waiting() {
+        let state = state_with(Some(Arc::new(LingeringTmdb)));
+        let gave_up = tokio::time::timeout(
+            std::time::Duration::from_millis(5),
+            search(state.clone(), "dune"),
+        )
+        .await;
+        assert!(gave_up.is_err());
+
+        for _ in 0..100 {
+            if state.cache.count().unwrap() == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(state.cache.count().unwrap(), 1);
     }
 }

@@ -5,6 +5,7 @@ use loregalia_core::settings::Theme as ThemeChoice;
 pub const DISPLAY_FONT: &str = "Segoe UI Variable Display";
 pub const SELECTED_ALPHA: f32 = 0.15;
 pub const HOVER_ALPHA: f32 = 0.05;
+const HALVED_WHEN_DARK: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Palette {
@@ -19,6 +20,7 @@ pub struct Palette {
     pub accent: u32,
     pub on_accent: u32,
     pub danger: u32,
+    pub on_danger: u32,
     pub status_planned: u32,
     pub status_active: u32,
     pub status_paused: u32,
@@ -40,6 +42,7 @@ pub const DARK: Palette = Palette {
     accent: 0xf0a742,
     on_accent: 0x241503,
     danger: 0xff7a8a,
+    on_danger: 0x241503,
     status_planned: 0xa3a6bd,
     status_active: 0x6cb6ff,
     status_paused: 0xb49cff,
@@ -59,6 +62,7 @@ pub const LIGHT: Palette = Palette {
     accent: 0x9a5405,
     on_accent: 0xffffff,
     danger: 0xb82d42,
+    on_danger: 0xffffff,
     status_planned: 0x5b5f78,
     status_active: 0x1f6fd1,
     status_paused: 0x7a5bd6,
@@ -88,7 +92,17 @@ pub fn apply(mode: ThemeMode, cx: &mut App) {
 
         let accent: Hsla = rgb(palette.accent).into();
         let content: Hsla = rgb(palette.content).into();
-        theme.accent = accent.opacity(SELECTED_ALPHA);
+        let danger: Hsla = rgb(palette.danger).into();
+        let hover = if mode.is_dark() {
+            HOVER_ALPHA * HALVED_WHEN_DARK
+        } else {
+            HOVER_ALPHA
+        };
+        theme.accent = content.opacity(hover);
+        theme.button_danger = danger;
+        theme.button_danger_hover = danger.opacity(0.9);
+        theme.button_danger_active = danger.opacity(0.8);
+        theme.button_danger_foreground = rgb(palette.on_danger).into();
         theme.accent_foreground = content;
         theme.secondary_active = accent.opacity(SELECTED_ALPHA);
         theme.secondary_hover = content.opacity(HOVER_ALPHA);
@@ -163,6 +177,7 @@ mod tests {
         }
 
         assert!(contrast(palette.on_accent, palette.accent) >= 4.5);
+        assert!(contrast(palette.on_danger, palette.danger) >= 4.5);
     }
 
     #[test]

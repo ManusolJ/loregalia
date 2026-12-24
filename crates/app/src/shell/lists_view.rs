@@ -7,10 +7,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, Focusable, Role, TestSupportExt, Window, div, px, rgb,
+    AnyElement, AppContext, ClickEvent, Context, Entity, Focusable, Pixels, Point, Role,
+    TestSupportExt, Window, div, px, rgb,
 };
-use loregalia_core::{Database, items, library, list_items, lists};
+use loregalia_core::{Database, Result as CoreResult, items, library, list_items, lists};
 
+use super::drafts::Draft;
 use super::tags_view::TagTarget;
 use super::widgets::{Confirmation, Cover, EmptyPanel, FORM_WIDTH, ROW_COVER_WIDTH};
 use super::{Screen, Shell, load};
@@ -34,6 +36,20 @@ pub(super) enum Editor {
         id: String,
         input: Entity<InputState>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Direction {
+    Up,
+    Down,
+}
+
+pub(super) struct Nudge {
+    direction: Direction,
+    pointer: Point<Pixels>,
+    scrolled: Point<Pixels>,
+    list_id: String,
+    item_id: String,
 }
 
 pub(super) struct AddPicker {
@@ -98,23 +114,20 @@ impl Shell {
         let Some(editor) = self.editor.take() else {
             return;
         };
-        let (id, input) = match editor {
+        let (id, input) = match &editor {
             Editor::Create(input) => (None, input),
-            Editor::Rename { id, input } => (Some(id), input),
+            Editor::Rename { id, input } => (Some(id.clone()), input),
         };
         let name = input.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            self.editor = Some(match id {
-                Some(id) => Editor::Rename { id, input },
-                None => Editor::Create(input),
-            });
+            self.editor = Some(editor);
             return;
         }
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
 
-        self.reload_after(cx, async move {
+        self.save_draft(Draft::List(editor), cx, async move {
             let database = Database::open(path)?;
             match &id {
                 Some(id) => {
@@ -255,21 +268,7 @@ impl Shell {
                             this.add_to_list(list_id, item_id, cx)
                         }
                     }))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().min_w_0().truncate().child(list.name.clone()))
-                            .when(held, |row| {
-                                row.child(
-                                    Icon::new(IconName::Check)
-                                        .with_size(px(16.0))
-                                        .text_color(rgb(palette.accent)),
-                                )
-                            }),
-                    )
+                    .child(Self::checked_label(&list.name, held, palette))
             }))
             .into_any_element()
     }
@@ -303,38 +302,91 @@ impl Shell {
         });
     }
 
-    pub(super) fn move_item_up(
+    pub(super) fn orders_by_hand(&self) -> bool {
+        self.selected.is_some()
+            && self.sort == list_items::Sort::Manual
+            && !self.find.filter.is_active()
+    }
+
+    pub(super) fn nudge(
         &mut self,
-        list_id: String,
+        direction: Direction,
+        event: &ClickEvent,
+        list_id: &str,
+        item_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let pointer = matches!(event, ClickEvent::Mouse(_)).then(|| event.position());
+        let scrolled = self.viewport.scroll.offset();
+        let again = self.nudge.take().filter(|last| {
+            pointer == Some(last.pointer)
+                && last.scrolled == scrolled
+                && last.direction == direction
+                && last.list_id == list_id
+        });
+        let item_id = again.map_or_else(|| item_id.to_owned(), |last| last.item_id);
+        self.nudge = pointer.map(|pointer| Nudge {
+            direction,
+            pointer,
+            scrolled,
+            list_id: list_id.to_owned(),
+            item_id: item_id.clone(),
+        });
+
+        let list_id = list_id.to_owned();
+        self.move_item(item_id, cx, move |database, item_id| match direction {
+            Direction::Up => list_items::move_up(database, &list_id, item_id),
+            Direction::Down => list_items::move_down(database, &list_id, item_id),
+        });
+    }
+
+    pub(super) fn move_to_end(
+        &mut self,
+        direction: Direction,
+        list_id: &str,
+        item_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let list_id = list_id.to_owned();
+        self.move_item(
+            item_id.to_owned(),
+            cx,
+            move |database, item_id| match direction {
+                Direction::Up => list_items::move_to_top(database, &list_id, item_id),
+                Direction::Down => list_items::move_to_bottom(database, &list_id, item_id),
+            },
+        );
+    }
+
+    fn move_item(
+        &mut self,
         item_id: String,
         cx: &mut Context<Self>,
+        change: impl FnOnce(&Database, &str) -> CoreResult<bool> + Send + 'static,
     ) {
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
+        self.moved = Some(item_id.clone());
 
         self.reload_after(cx, async move {
             let database = Database::open(path)?;
-            list_items::move_up(&database, &list_id, &item_id)?;
+            change(&database, &item_id)?;
             load(&database)
         });
     }
 
-    pub(super) fn move_item_down(
-        &mut self,
-        list_id: String,
-        item_id: String,
-        cx: &mut Context<Self>,
-    ) {
-        let StorageState::Ready(path) = self.storage.clone() else {
+    pub(super) fn reveal_moved(&mut self) {
+        let Some(id) = self.moved.take() else {
             return;
         };
-
-        self.reload_after(cx, async move {
-            let database = Database::open(path)?;
-            list_items::move_down(&database, &list_id, &item_id)?;
-            load(&database)
-        });
+        let (columns, pitch) = self.list_shape();
+        if let Some(index) = self.shown_items().iter().position(|item| item.id == id) {
+            self.viewport.reveal(index / columns, pitch);
+        }
+        if let Some(nudge) = &mut self.nudge {
+            nudge.scrolled = self.viewport.scroll.offset();
+        }
     }
 
     pub(super) fn editor_element(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -407,6 +459,7 @@ impl Shell {
         Self::empty_panel(
             EmptyPanel {
                 id: "list-empty",
+                role: Role::Status,
                 icon: IconName::Inbox,
                 message: "No items in this list yet".to_owned(),
                 hint: "Add something you already have, or search for something new.",
@@ -625,11 +678,8 @@ impl Shell {
             .child(div().text_xs().text_color(rgb(palette.muted)).child("Sort"))
             .child(Self::segmented(
                 list_items::Sort::ALL.map(|sort| {
-                    Button::new(format!("sort-{}", sort.key()))
-                        .ghost()
+                    Self::segment(format!("sort-{}", sort.key()), self.sort == sort, palette)
                         .label(sort.label())
-                        .selected(self.sort == sort)
-                        .toggled(self.sort == sort)
                         .on_click(cx.listener(move |this, _, _, cx| this.set_sort(sort, cx)))
                 }),
                 palette,
@@ -651,7 +701,7 @@ impl Shell {
             .map(|picker| self.add_picker_element(picker, palette, cx));
         let tag_picker = match &self.tag_editor {
             Some(editor) if matches!(&editor.target, TagTarget::List(id) if id == &list.id) => {
-                Some(self.tag_picker_element(editor, cx))
+                Some(self.tag_picker_element(editor, palette, cx))
             }
             _ => None,
         };

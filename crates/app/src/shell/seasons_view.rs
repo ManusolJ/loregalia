@@ -193,6 +193,9 @@ impl Shell {
         };
         let show_id = editor.show_id.clone();
         let input = editor.number.clone();
+        if self.has_season(&show_id, number) {
+            return;
+        }
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
@@ -204,6 +207,12 @@ impl Shell {
             seasons::create(&database, &show_id, number)?;
             load(&database)
         });
+    }
+
+    fn has_season(&self, show_id: &str, number: i32) -> bool {
+        self.seasons
+            .iter()
+            .any(|season| season.show_id == show_id && season.season_number == number)
     }
 
     pub(super) fn toggle_season_status(&mut self, season_id: String, cx: &mut Context<Self>) {
@@ -234,21 +243,29 @@ impl Shell {
         });
     }
 
-    pub(super) fn begin_delete_season(&mut self, season_id: String, cx: &mut Context<Self>) {
+    pub(super) fn begin_delete_season(
+        &mut self,
+        season_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.season_status_picker = None;
         self.confirm_delete_season = Some(season_id);
+        self.confirm_focus.focus(window, cx);
         cx.notify();
     }
 
-    pub(super) fn cancel_delete_season(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel_delete_season(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_delete_season = None;
+        self.focus_after_panel(window, cx);
         cx.notify();
     }
 
-    pub(super) fn delete_season(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn delete_season(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.confirm_delete_season.take() else {
             return;
         };
+        self.focus_after_panel(window, cx);
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
@@ -274,6 +291,18 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let label = format!("Season {}", season.season_number);
+        if self.confirm_delete_season.as_deref() == Some(season.id.as_str()) {
+            return div()
+                .id(format!("season-{}", season.id))
+                .role(Role::ListItem)
+                .test_support()
+                .aria_label(label)
+                .py_1p5()
+                .border_b_1()
+                .border_color(rgb(palette.line))
+                .child(self.season_delete_element(season, cx))
+                .into_any_element();
+        }
         let chip =
             self.statuses
                 .iter()
@@ -315,8 +344,8 @@ impl Shell {
                                 .accessibility_label("Delete season")
                                 .on_click(cx.listener({
                                     let season_id = season.id.clone();
-                                    move |this, _, _, cx| {
-                                        this.begin_delete_season(season_id.clone(), cx)
+                                    move |this, _, window, cx| {
+                                        this.begin_delete_season(season_id.clone(), window, cx)
                                     }
                                 })),
                         ),
@@ -349,7 +378,9 @@ impl Shell {
 
                         Button::new(format!("season-set-status-{}-{}", season.id, status.id))
                             .label(status.label.clone())
+                            .role(Role::RadioButton)
                             .selected(status.id == season.status_id)
+                            .toggled(status.id == season.status_id)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.change_season_status(season_id.clone(), status_id.clone(), cx)
                             }))
@@ -360,18 +391,10 @@ impl Shell {
 
     pub(super) fn season_delete_element(
         &self,
-        season_id: Option<&str>,
+        season: &seasons::Season,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(season_id) = season_id else {
-            return div().into_any_element();
-        };
-        let message = self
-            .seasons
-            .iter()
-            .find(|season| season.id == season_id)
-            .map(|season| format!("Delete season {}?", season.season_number))
-            .unwrap_or_else(|| "Delete this season?".to_owned());
+        let message = format!("Delete season {}?", season.season_number);
 
         div()
             .id("season-delete-confirmation")
@@ -381,17 +404,20 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
-            .child(message)
+            .child(div().flex_1().child(message))
             .child(
                 Button::new("cancel-season-delete")
                     .label("Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_delete_season(cx))),
+                    .track_focus(&self.confirm_focus)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.cancel_delete_season(window, cx)),
+                    ),
             )
             .child(
                 Button::new("confirm-season-delete")
                     .label("Delete")
                     .danger()
-                    .on_click(cx.listener(|this, _, _, cx| this.delete_season(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.delete_season(window, cx))),
             )
             .into_any_element()
     }
@@ -407,7 +433,6 @@ impl Shell {
             .season_editor
             .as_ref()
             .filter(|editor| editor.show_id == show.id);
-        let confirming = self.confirm_delete_season.clone();
         let show_id = show.id.clone();
 
         div()
@@ -469,12 +494,24 @@ impl Shell {
                     )
                     .into_any_element()
             })
-            .children(editor.map(|editor| {
-                let can_add =
-                    season_number(editor.number.read(cx).value().as_ref()).is_some_and(|number| {
-                        !seasons.iter().any(|season| season.season_number == number)
-                    });
+            .children(editor.map(|editor| self.season_form(editor, palette, cx)))
+            .into_any_element()
+    }
 
+    fn season_form(
+        &self,
+        editor: &SeasonEditor,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let number = season_number(editor.number.read(cx).value().as_ref());
+        let known = number.filter(|number| self.has_season(&editor.show_id, *number));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
                 div()
                     .flex()
                     .gap_2()
@@ -487,15 +524,19 @@ impl Shell {
                         Button::new("add-season")
                             .primary()
                             .label("Add")
-                            .disabled(!can_add)
+                            .disabled(number.is_none() || known.is_some())
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.add_season(window, cx)),
                             ),
-                    )
+                    ),
+            )
+            .children(known.map(|number| {
+                Self::field_message(
+                    "season-exists",
+                    format!("Season {number} is already here"),
+                    palette,
+                )
             }))
-            .when(confirming.is_some(), |panel| {
-                panel.child(self.season_delete_element(confirming.as_deref(), cx))
-            })
             .into_any_element()
     }
 }

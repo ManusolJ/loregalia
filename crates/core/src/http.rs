@@ -35,6 +35,32 @@ pub(crate) fn get_text(
     })
 }
 
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: String,
+}
+
+pub(crate) fn get_answer(url: &str, query: &[(&str, &str)], timeout: Duration) -> Result<Answer> {
+    with_retry(|| {
+        let mut request = AGENT
+            .get(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .build()
+            .header("User-Agent", USER_AGENT);
+        for (name, value) in query {
+            request = request.query(name, value);
+        }
+        let mut response = request.call()?;
+
+        Ok(Answer {
+            status: response.status().as_u16(),
+            body: response.body_mut().read_to_string()?,
+        })
+    })
+}
+
 pub(crate) fn get_secure_bytes(url: &str, timeout: Duration, max_bytes: u64) -> Result<Vec<u8>> {
     with_retry(|| {
         let response = AGENT
@@ -146,10 +172,16 @@ fn post(
 
 pub(crate) fn classify(error: ureq::Error) -> Error {
     match error {
-        ureq::Error::StatusCode(401 | 403) => Error::Unauthorized,
-        ureq::Error::StatusCode(429) => Error::RateLimited,
-        ureq::Error::StatusCode(code) => Error::HttpStatus { code },
+        ureq::Error::StatusCode(code) => status_error(code),
         _ => Error::ConnectionFailed,
+    }
+}
+
+pub(crate) fn status_error(code: u16) -> Error {
+    match code {
+        401 | 403 => Error::Unauthorized,
+        429 => Error::RateLimited,
+        code => Error::HttpStatus { code },
     }
 }
 

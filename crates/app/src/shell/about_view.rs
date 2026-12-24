@@ -1,7 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::link::Link;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -19,6 +18,7 @@ const TMDB_LOGO_HEIGHT: f32 = 12.0;
 const TMDB_LOGO_RATIO: f32 = 273.42 / 35.52;
 const TMDB_NOTICE: &str = "This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB";
 
+const LICENSE_URL: &str = "https://github.com/ManusolJ/loregalia/blob/main/LICENSE";
 const KOFI_URL: &str = "https://ko-fi.com/manusolj";
 const KOFI_LABEL: &str = "Support Loregalia on Ko-fi";
 const SUPPORT_NOTE: &str = "Loregalia is free, and every feature stays free. If it is useful to you, you can buy me a coffee.";
@@ -119,10 +119,13 @@ impl Shell {
     fn source_row(source: &SourceRow, palette: &Palette) -> AnyElement {
         let extra = match source.kind {
             MediaKind::Show => Some(
-                Link::new("cc-by-sa-link")
-                    .href(super::detail_view::TVMAZE_LICENSE)
-                    .child("CC BY-SA 4.0")
-                    .into_any_element(),
+                Self::web_link(
+                    "cc-by-sa-link",
+                    "CC BY-SA 4.0",
+                    super::detail_view::TVMAZE_LICENSE,
+                )
+                .xsmall()
+                .into_any_element(),
             ),
             MediaKind::Movie => Some(
                 img(TMDB_LOGO.clone())
@@ -164,11 +167,11 @@ impl Shell {
                     .id(source.link_id)
                     .test_support()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(
-                        Link::new(format!("{}-anchor", source.link_id))
-                            .href(source.href)
-                            .child(source.name),
-                    ),
+                    .child(Self::web_link(
+                        format!("{}-anchor", source.link_id),
+                        source.name,
+                        source.href,
+                    )),
             )
             .child(div().flex_1())
             .children(
@@ -222,11 +225,7 @@ impl Shell {
                                     .child(version),
                             )
                             .child("·")
-                            .child(
-                                Link::new("license-link")
-                                    .href("https://github.com/ManusolJ/loregalia/blob/main/LICENSE")
-                                    .child("MIT License"),
-                            ),
+                            .child(Self::web_link("license-link", "MIT License", LICENSE_URL)),
                     )
                     .child(
                         div()
@@ -306,11 +305,8 @@ impl Shell {
                                         .test_support()
                                         .aria_label(KOFI_LABEL)
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(
-                                            Link::new("kofi-anchor")
-                                                .href(KOFI_URL)
-                                                .child(KOFI_LABEL),
-                                        ),
+                                        .flex()
+                                        .child(Self::web_link("kofi-anchor", KOFI_LABEL, KOFI_URL)),
                                 ),
                         )
                         .into_any_element(),

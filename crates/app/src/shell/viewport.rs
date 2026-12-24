@@ -21,6 +21,12 @@ impl Viewport {
         visible_rows(scrolled - self.top.get(), self.height, pitch, total)
     }
 
+    pub(super) fn rows_in_page(&self, pitch: f32) -> usize {
+        let page = f32::from(self.scroll.bounds().size.height);
+
+        ((page / pitch).floor() as usize).max(1)
+    }
+
     pub(super) fn to_top(&self) {
         self.scroll.set_offset(point(px(0.0), px(0.0)));
     }

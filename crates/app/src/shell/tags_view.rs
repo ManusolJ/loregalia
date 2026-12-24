@@ -3,12 +3,17 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Disableable, Selectable, button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, Focusable, Role, TestSupportExt, Window, div,
+    AnyElement, AppContext, Context, Entity, Focusable, Role, TestSupportExt, Window, div, px, rgb,
 };
-use loregalia_core::{Database, tags};
+use loregalia_core::{Database, library, tags};
 
+use super::drafts::Draft;
+use super::widgets::FORM_WIDTH;
 use super::{Shell, load};
 use crate::startup::StorageState;
+use crate::theme::Palette;
+
+const TAGS_MAX_HEIGHT: f32 = 240.0;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum TagTarget {
@@ -43,7 +48,7 @@ impl Shell {
             return;
         }
 
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("New tag"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find or add a tag"));
         let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         Self::submit_on_enter(&input, window, cx, |this, window, cx| {
@@ -143,16 +148,26 @@ impl Shell {
             self.renaming_tag = Some(rename);
             return;
         }
+        if self.tag_name_taken(&rename.id, &name) {
+            self.renaming_tag = Some(rename);
+            return;
+        }
         let StorageState::Ready(path) = self.storage.clone() else {
             return;
         };
-        let id = rename.id;
+        let id = rename.id.clone();
 
-        self.reload_after(cx, async move {
+        self.save_draft(Draft::Tag(rename), cx, async move {
             let database = Database::open(path)?;
             tags::rename(&database, &id, &name)?;
             load(&database)
         });
+    }
+
+    fn tag_name_taken(&self, id: &str, name: &str) -> bool {
+        self.tags
+            .iter()
+            .any(|tag| tag.id != id && tag.name.eq_ignore_ascii_case(name))
     }
 
     pub(super) fn cancel_tag_rename(&mut self, cx: &mut Context<Self>) {
@@ -219,35 +234,50 @@ impl Shell {
         &self,
         tag: &tags::Tag,
         target: &TagTarget,
+        palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(rename) = &self.renaming_tag
             && rename.id == tag.id
         {
-            let can_save = !rename.input.read(cx).value().trim().is_empty();
+            let name = rename.input.read(cx).value().trim().to_owned();
+            let taken = self.tag_name_taken(&rename.id, &name);
 
             return div()
                 .id(format!("tag-row-{}", tag.id))
                 .test_support()
                 .flex()
-                .items_center()
-                .gap_2()
+                .flex_col()
+                .gap_1()
                 .child(
-                    Input::new(&rename.input)
-                        .id("tag-rename-input")
-                        .aria_label("Tag name"),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Input::new(&rename.input)
+                                .id("tag-rename-input")
+                                .aria_label("Tag name"),
+                        )
+                        .child(
+                            Button::new("save-tag-rename")
+                                .label("Save")
+                                .disabled(name.is_empty() || taken)
+                                .on_click(cx.listener(|this, _, _, cx| this.save_tag_rename(cx))),
+                        )
+                        .child(
+                            Button::new("cancel-tag-rename")
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_tag_rename(cx))),
+                        ),
                 )
-                .child(
-                    Button::new("save-tag-rename")
-                        .label("Save")
-                        .disabled(!can_save)
-                        .on_click(cx.listener(|this, _, _, cx| this.save_tag_rename(cx))),
-                )
-                .child(
-                    Button::new("cancel-tag-rename")
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_tag_rename(cx))),
-                )
+                .when(taken, |row| {
+                    row.child(Self::field_message(
+                        "tag-name-taken",
+                        format!("Another tag is already called \"{name}\""),
+                        palette,
+                    ))
+                })
                 .into_any_element();
         }
 
@@ -288,22 +318,26 @@ impl Shell {
             .test_support()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .child(
-                div().flex_1().child(
+                div().flex_1().min_w_0().child(
                     Button::new(format!("tag-toggle-{}", tag.id))
+                        .ghost()
                         .w_full()
                         .justify_start()
                         .accessibility_label(tag.name.clone())
                         .selected(attached)
+                        .toggled(attached)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_tag(target.clone(), tag_id.clone(), cx)
                         }))
-                        .child(div().w_full().child(tag.name.clone())),
+                        .child(Self::checked_label(&tag.name, attached, palette)),
                 ),
             )
             .child(
                 Button::new(format!("rename-tag-{}", tag.id))
+                    .ghost()
+                    .text_color(rgb(palette.muted))
                     .icon(IconName::Pencil)
                     .tooltip("Rename tag")
                     .accessibility_label("Rename tag")
@@ -313,10 +347,11 @@ impl Shell {
             )
             .child(
                 Button::new(format!("delete-tag-{}", tag.id))
+                    .ghost()
+                    .text_color(rgb(palette.muted))
                     .icon(IconName::Trash)
                     .tooltip("Delete tag")
                     .accessibility_label("Delete tag")
-                    .danger()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.begin_delete_tag(delete_id.clone(), cx)
                     })),
@@ -327,10 +362,16 @@ impl Shell {
     pub(super) fn tag_picker_element(
         &self,
         editor: &TagEditor,
+        palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let target = editor.target.clone();
-        let can_save = !editor.input.read(cx).value().trim().is_empty();
+        let typed = editor.input.read(cx).value().trim().to_owned();
+        let matching: Vec<&tags::Tag> = self
+            .tags
+            .iter()
+            .filter(|tag| library::matches_text(&tag.name, &typed))
+            .collect();
 
         div()
             .id("tag-picker")
@@ -338,7 +379,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2()
-            .children(self.tags.iter().map(|tag| self.tag_row(tag, &target, cx)))
+            .max_w(px(FORM_WIDTH))
             .child(
                 div()
                     .flex()
@@ -346,15 +387,36 @@ impl Shell {
                     .child(
                         Input::new(&editor.input)
                             .id("tag-name-input")
-                            .aria_label("Tag name"),
+                            .aria_label("Find or add a tag"),
                     )
                     .child(
                         Button::new("save-tag")
                             .label("Add")
-                            .disabled(!can_save)
+                            .disabled(typed.is_empty())
                             .on_click(cx.listener(|this, _, window, cx| this.save_tag(window, cx))),
                     ),
             )
+            .when(!matching.is_empty(), |picker| {
+                picker.child(
+                    div()
+                        .id("tag-list")
+                        .test_support()
+                        .max_h(px(TAGS_MAX_HEIGHT))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .p_1()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(rgb(palette.line))
+                        .children(
+                            matching
+                                .into_iter()
+                                .map(|tag| self.tag_row(tag, &target, palette, cx)),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }

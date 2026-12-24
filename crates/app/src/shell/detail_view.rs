@@ -1,16 +1,16 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::link::Link;
 use gpui_kit::component::{Icon, Selectable, Sizable, button::Button, button::ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, Context, FontWeight, Role, TestSupportExt, div,
-    ease_out_quint, px, rgb,
+    Animation, AnimationExt, AnyElement, Context, FontWeight, Role, TestSupportExt, Window, div,
+    ease_out_quint, point, px, rgb,
 };
 use loregalia_core::{dates, details, items, media::MediaKind, providers::Source, text, upcoming};
 
 use super::Shell;
+use super::lists_view::Direction;
 use super::tags_view::TagTarget;
 use super::widgets::{Cover, TILE_COVER_WIDTH};
 use crate::theme::{DISPLAY_FONT, Palette};
@@ -29,14 +29,17 @@ impl Shell {
             self.close_inline_panels();
             self.synopsis_open = false;
             self.season_fetch = None;
+            self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
         }
         self.detail = Some(id);
         cx.notify();
     }
 
-    pub(super) fn close_detail(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_inline_panels();
-        self.detail = None;
+        if let Some(id) = self.detail.take() {
+            self.focus_item(&id, window, cx);
+        }
         cx.notify();
     }
 
@@ -57,6 +60,7 @@ impl Shell {
             .role(Role::Region)
             .test_support()
             .aria_label(format!("Details for {}", item.title))
+            .track_focus(&self.detail_focus)
             .w(px(DETAIL_WIDTH))
             .h_full()
             .flex_none()
@@ -65,6 +69,7 @@ impl Shell {
             .bg(rgb(palette.surface))
             .border_l_1()
             .border_color(rgb(palette.line))
+            .focus_visible(|style| style.border_color(rgb(palette.accent)))
             .child(
                 div().flex().justify_end().px_4().pt_3().child(
                     Button::new("detail-close")
@@ -72,12 +77,14 @@ impl Shell {
                         .icon(IconName::Close)
                         .tooltip("Close details")
                         .accessibility_label("Close details")
-                        .on_click(cx.listener(|this, _, _, cx| this.close_detail(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.close_detail(window, cx))),
                 ),
             )
             .child(
                 div()
                     .id("detail-scroll")
+                    .test_support()
+                    .track_scroll(&self.detail_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -301,9 +308,12 @@ impl Shell {
                         .test_support()
                         .aria_label(source.page(external_id))
                         .child(
-                            Link::new(format!("detail-source-link-{}", item.id))
-                                .href(source.page(external_id))
-                                .child(source.label()),
+                            Self::web_link(
+                                format!("detail-source-link-{}", item.id),
+                                source.label(),
+                                &source.page(external_id),
+                            )
+                            .xsmall(),
                         ),
                 )
                 .when(source == Source::TvMaze, |credit| {
@@ -312,9 +322,12 @@ impl Shell {
                             .id(format!("detail-license-{}", item.id))
                             .test_support()
                             .child(
-                                Link::new(format!("detail-license-link-{}", item.id))
-                                    .href(TVMAZE_LICENSE)
-                                    .child("CC BY-SA 4.0"),
+                                Self::web_link(
+                                    format!("detail-license-link-{}", item.id),
+                                    "CC BY-SA 4.0",
+                                    TVMAZE_LICENSE,
+                                )
+                                .xsmall(),
                             ),
                     )
                 })
@@ -359,7 +372,9 @@ impl Shell {
                             .flex_1()
                             .h(px(52.0))
                             .px_1()
+                            .role(Role::RadioButton)
                             .selected(current)
+                            .toggled(current)
                             .accessibility_label(status.label.clone())
                             .child(
                                 div()
@@ -399,10 +414,11 @@ impl Shell {
     ) -> AnyElement {
         let tag_picker = match &self.tag_editor {
             Some(editor) if matches!(&editor.target, TagTarget::Item(id) if id == &item.id) => {
-                Some(self.tag_picker_element(editor, cx))
+                Some(self.tag_picker_element(editor, palette, cx))
             }
             _ => None,
         };
+        let open = tag_picker.is_some();
         let target = TagTarget::Item(item.id.clone());
 
         div()
@@ -433,6 +449,7 @@ impl Shell {
                             .small()
                             .icon(IconName::Tag)
                             .label("Edit tags")
+                            .selected(open)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.toggle_tag_editor(target.clone(), window, cx)
                             })),
@@ -493,6 +510,7 @@ impl Shell {
                             .small()
                             .icon(IconName::ListPlus)
                             .label("Edit lists")
+                            .selected(picker.is_some())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_list_picker(picker_id.clone(), cx)
                             })),
@@ -527,6 +545,37 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.begin_edit_item(edit_id.clone(), window, cx)
                     })),
+            )
+            .children(
+                remove
+                    .clone()
+                    .filter(|_| self.orders_by_hand())
+                    .map(|list_id| {
+                        let (to_top, to_bottom) = (item.id.clone(), item.id.clone());
+                        let bottom_list = list_id.clone();
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new(format!("move-to-top-{}", item.id))
+                                    .label("Move to top")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.move_to_end(Direction::Up, &list_id, &to_top, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(format!("move-to-bottom-{}", item.id))
+                                    .label("Move to bottom")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.move_to_end(
+                                            Direction::Down,
+                                            &bottom_list,
+                                            &to_bottom,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                    }),
             )
             .children(remove.map(|list_id| {
                 let item_id = item.id.clone();

@@ -169,6 +169,30 @@ pub fn move_down(database: &Database, list_id: &str, item_id: &str) -> Result<bo
     Ok(true)
 }
 
+pub fn move_to_top(database: &Database, list_id: &str, item_id: &str) -> Result<bool> {
+    let changed = database.connection().execute(
+        "UPDATE list_items
+         SET position = (SELECT MIN(position) - 1 FROM list_items WHERE list_id = ?1)
+         WHERE list_id = ?1 AND item_id = ?2
+           AND position > (SELECT MIN(position) FROM list_items WHERE list_id = ?1)",
+        params![list_id, item_id],
+    )?;
+
+    Ok(changed > 0)
+}
+
+pub fn move_to_bottom(database: &Database, list_id: &str, item_id: &str) -> Result<bool> {
+    let changed = database.connection().execute(
+        "UPDATE list_items
+         SET position = (SELECT MAX(position) + 1 FROM list_items WHERE list_id = ?1)
+         WHERE list_id = ?1 AND item_id = ?2
+           AND position < (SELECT MAX(position) FROM list_items WHERE list_id = ?1)",
+        params![list_id, item_id],
+    )?;
+
+    Ok(changed > 0)
+}
+
 pub fn add(database: &Database, list_id: &str, item_id: &str) -> Result<bool> {
     let changed = database.connection().execute(
         "INSERT INTO list_items (list_id, item_id, position)
@@ -206,7 +230,10 @@ pub fn all(database: &Database, list_id: &str) -> Result<Vec<Item>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Membership, Sort, add, all, memberships, move_down, move_up, remove, sort_items};
+    use super::{
+        Membership, Sort, add, all, memberships, move_down, move_to_bottom, move_to_top, move_up,
+        remove, sort_items,
+    };
     use crate::media::MediaKind;
     use crate::{Database, items, lists};
 
@@ -259,6 +286,27 @@ mod tests {
         assert!(move_down(&database, &list.id, &first.id).unwrap());
 
         assert_eq!(titles(&database, &list.id), ["B", "A", "C"]);
+    }
+
+    #[test]
+    fn an_item_moves_straight_to_either_end() {
+        let database = database();
+        let list = lists::create(&database, "Queue").unwrap();
+        let other = lists::create(&database, "Other").unwrap();
+        let ids = ["A", "B", "C"].map(|title| {
+            let item = items::create(&database, MediaKind::Movie, title, None).unwrap();
+            add(&database, &list.id, &item.id).unwrap();
+            add(&database, &other.id, &item.id).unwrap();
+            item.id
+        });
+
+        assert!(move_to_top(&database, &list.id, &ids[2]).unwrap());
+        assert_eq!(titles(&database, &list.id), ["C", "A", "B"]);
+        assert!(!move_to_top(&database, &list.id, &ids[2]).unwrap());
+        assert!(move_to_bottom(&database, &list.id, &ids[0]).unwrap());
+        assert_eq!(titles(&database, &list.id), ["C", "B", "A"]);
+        assert!(!move_to_bottom(&database, &list.id, &ids[0]).unwrap());
+        assert_eq!(titles(&database, &other.id), ["A", "B", "C"]);
     }
 
     #[test]

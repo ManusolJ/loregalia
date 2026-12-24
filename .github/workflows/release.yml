@@ -5,22 +5,24 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  windows:
-    name: Windows installer and portable zip
+  build:
+    name: Build the installer and portable zip
     runs-on: windows-latest
     timeout-minutes: 90
     env:
       LOREGALIA_RELAY_URL: ${{ vars.LOREGALIA_RELAY_URL }}
       CARGO_PACKAGER_VERSION: 0.11.8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Check the tag matches the version
         shell: pwsh
@@ -42,31 +44,13 @@ jobs:
             throw "LOREGALIA_RELAY_URL must start with https://."
           }
 
-      - name: Cache Rust toolchain
-        uses: actions/cache@v4
-        with:
-          path: ~/.rustup/toolchains
-          key: rustup-toolchains-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
-
       - name: Install toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release
 
       - name: Run the gate
         run: cargo xtask gate
 
-      - name: Cache cargo-packager
-        id: packager-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/cargo-packager.exe
-          key: cargo-packager-${{ env.CARGO_PACKAGER_VERSION }}
-
       - name: Install cargo-packager
-        if: steps.packager-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-packager --locked --version ${{ env.CARGO_PACKAGER_VERSION }}
 
       - name: Build the installer
@@ -112,12 +96,48 @@ jobs:
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           } | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
 
+      - name: Hand the files to the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            target/installer/*.exe
+            target/installer/*.zip
+            target/installer/SHA256SUMS.txt
+
+  publish:
+    name: Create the draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Get the built files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: release-files
+
+      - name: Check the files arrived unchanged
+        working-directory: release-files
+        run: tr -d '\r' < SHA256SUMS.txt | sha256sum --check --strict
+
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: |
+            release-files/*.exe
+            release-files/*.zip
+
       - name: Create a draft release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          $assets = Get-ChildItem target/installer -File |
-            Where-Object { $_.Name -like "*.exe" -or $_.Name -like "*.zip" -or $_.Name -eq "SHA256SUMS.txt" } |
-            ForEach-Object { $_.FullName }
-          gh release create "${{ github.ref_name }}" @assets --draft --generate-notes --title "Loregalia $env:VERSION"
+          gh release create "$TAG" release-files/* \
+            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Loregalia ${TAG#v}"

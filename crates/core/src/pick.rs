@@ -5,6 +5,7 @@ use crate::list_items::Membership;
 use crate::lists::List;
 use crate::media::MediaKind;
 use crate::statuses::{Category, Status};
+use crate::upcoming::is_out;
 use crate::{dates, details};
 use std::collections::HashMap;
 
@@ -58,11 +59,7 @@ pub fn waiting<'a>(shelves: &Shelves<'a>, today: &str) -> Vec<&'a Item> {
         .items
         .iter()
         .filter(|item| is_waiting(shelves.statuses, item))
-        .filter(|item| {
-            item.release_date
-                .as_deref()
-                .is_none_or(|released| released <= today)
-        })
+        .filter(|item| is_out(item, today))
         .collect()
 }
 
@@ -404,6 +401,18 @@ mod tests {
             minutes: Some(minutes),
             ..Ask::default()
         }
+    }
+
+    #[test]
+    fn an_item_known_only_by_a_future_year_is_not_suggested() {
+        let fixture = Fixture::new();
+        for (title, year) in [("Avatar 4", 2029), ("This year", 2026)] {
+            items::create(&fixture.database, MediaKind::Movie, title, Some(year)).unwrap();
+        }
+
+        let suggested = fixture.ask(&Ask::default(), 1);
+
+        assert_eq!(suggested.len(), 1);
     }
 
     #[test]

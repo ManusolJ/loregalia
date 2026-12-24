@@ -70,6 +70,9 @@ docker builder prune -f --filter until=168h
 curl -s http://127.0.0.1:8082/healthz
 ```
 
+The image is built with `CARGO_PROFILE_RELEASE_PANIC=unwind`, so a panic ends one request and not the
+server. The desktop app keeps `panic = "abort"`.
+
 `relay.env` holds the keys and the port. It is ignored by Git and never leaves the machine.
 `/healthz` should report both sources as configured. The Rust build leaves a large Docker build
 cache, which is why the prune follows it.
@@ -122,7 +125,9 @@ without them. IGDB search keys carry one too. Bump
 older app ignores them, and a newer app accepts a relay without them.
 
 Search keys ignore case and extra spaces, so "Outer Wilds" and " outer  wilds" share one entry.
-Searches with no results are cached too, and failures are not.
+Searches with no results are cached too, and failures are not. The cache is optional: if reading or
+writing it fails, the answer is still sent and the error is logged. A damaged cache file is renamed to
+`relay-cache.damaged` at startup and a new one is started.
 
 ## Upstream limits
 
@@ -130,8 +135,13 @@ Game details make two IGDB requests, the game and its time to beat. Both go thro
 count towards IGDB's limit.
 
 Each source has a queue: IGDB gets at most 8 open requests started 250 ms apart, which is its limit
-of 4 a second, and TMDB at most 20 started 50 ms apart. A request that would wait more than 8 seconds
-gets `503 upstream_busy` instead. Identical requests that arrive together share one upstream call.
+of 4 a second, and TMDB at most 20 started 50 ms apart. A request that has no answer after 8 seconds
+gets `503 upstream_busy` instead, so the app hears from the relay before its own 10 second limit. The
+lookup carries on and fills the cache, also when the app disconnects, so the next try is quick.
+Identical requests that arrive together share one upstream call.
+
+Each client may send 30 requests a minute. An IPv6 client is its /64 network, because one home
+connection has that many addresses to choose from.
 The Twitch access token is reused until shortly before it expires, and replaced once if IGDB rejects
 it. Search text is cleaned before it reaches IGDB's query language, so it cannot add clauses.
 
