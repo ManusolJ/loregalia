@@ -49,6 +49,14 @@ pub fn upcoming(item: &Item, statuses: &[Status], today: &str) -> Option<Upcomin
     release(item, category, today).or_else(|| next_season(item, category, today))
 }
 
+pub fn is_out(item: &Item, today: &str) -> bool {
+    match (&item.release_date, item.release_year) {
+        (Some(date), _) => date.as_str() <= today,
+        (None, Some(year)) => year <= year_of(today),
+        (None, None) => true,
+    }
+}
+
 pub fn may_change(item: &Item, statuses: &[Status], today: &str) -> bool {
     let Some(details) = item.details() else {
         return false;
@@ -58,11 +66,8 @@ pub fn may_change(item: &Item, statuses: &[Status], today: &str) -> bool {
         Some(Source::TvMaze) => details.ended != Some(true) && category != Some(Category::Dropped),
         Some(Source::Tmdb | Source::Igdb) => {
             let open = !matches!(category, Some(Category::Done | Category::Dropped));
-            let unreleased = match (&item.release_date, item.release_year) {
-                (Some(date), _) => date.as_str() > today,
-                (None, Some(year)) => year > year_of(today),
-                (None, None) => details.ended != Some(true),
-            };
+            let undated = item.release_date.is_none() && item.release_year.is_none();
+            let unreleased = !is_out(item, today) || (undated && details.ended != Some(true));
             open && unreleased
         }
         Some(Source::OpenLibrary) | None => false,

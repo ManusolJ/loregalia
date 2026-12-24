@@ -4,6 +4,7 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+pub const NOT_FOUND: &str = "not_found";
 pub const LOCAL_RELAY_URL: &str = "http://127.0.0.1:8080";
 
 pub fn base_url() -> &'static str {
@@ -71,10 +72,17 @@ fn game_details_at(base_url: &str, id: &str, timeout: Duration) -> Result<Candid
 }
 
 fn get(url: &str, query: &[(&str, &str)], timeout: Duration) -> Result<String> {
-    http::get_text(url, query, None, timeout).map_err(|error| match error {
-        Error::HttpStatus { code: 502..=504 } => Error::RelayUnavailable,
-        other => other,
-    })
+    let answer = http::get_answer(url, query, timeout)?;
+    match answer.status {
+        200..=299 => Ok(answer.body),
+        404 if !says_not_found(&answer.body) => Err(Error::RelayUnavailable),
+        502..=504 => Err(Error::RelayUnavailable),
+        code => Err(http::status_error(code)),
+    }
+}
+
+fn says_not_found(body: &str) -> bool {
+    serde_json::from_str::<ErrorResponse>(body).is_ok_and(|answer| answer.error == NOT_FOUND)
 }
 
 #[cfg(test)]
@@ -175,11 +183,22 @@ mod tests {
 
     #[test]
     fn a_missing_movie_keeps_its_status() {
-        let base = serve("404 Not Found", b"");
+        let base = serve("404 Not Found", br#"{"error":"not_found"}"#);
 
         let error = movie_details_at(&base, "1", TEST_TIMEOUT).unwrap_err();
 
         assert!(matches!(error, Error::HttpStatus { code: 404 }));
+    }
+
+    #[test]
+    fn a_404_that_is_not_the_relays_own_means_it_is_unavailable() {
+        for body in ["", "<html>404</html>", r#"{"error":"bad_request"}"#] {
+            let base = serve("404 Not Found", body.as_bytes());
+
+            let error = game_details_at(&base, "1", TEST_TIMEOUT).unwrap_err();
+
+            assert!(matches!(error, Error::RelayUnavailable), "{body}");
+        }
     }
 
     #[test]
