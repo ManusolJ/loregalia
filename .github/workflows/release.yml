@@ -79,6 +79,28 @@ jobs:
             throw "loregalia.exe needs $($Matches[0]), which a clean Windows does not have."
           }
 
+      - name: Start the built app once
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "first-start"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $env:APPDATA = $data
+          $app = Start-Process "target/release/loregalia.exe" -PassThru
+          $log = Join-Path $data "loregalia/loregalia.log"
+          $ready = $false
+          foreach ($attempt in 1..60) {
+            Start-Sleep -Milliseconds 500
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern "database ready" -Quiet)) {
+              $ready = $true
+              break
+            }
+          }
+          Start-Sleep -Seconds 3
+          if (-not $app.HasExited) { Stop-Process -Id $app.Id }
+          if (Test-Path $log) { Get-Content $log }
+          if (-not $ready) { throw "loregalia.exe did not open its library within 30 seconds." }
+          if (Select-String -Path $log -Pattern "panic at" -Quiet) { throw "loregalia.exe panicked." }
+
       - name: Add copies with fixed names for the website
         shell: pwsh
         run: |
