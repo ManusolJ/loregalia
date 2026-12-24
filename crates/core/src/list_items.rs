@@ -1,4 +1,5 @@
 use crate::items::{self, Item};
+use crate::library::fold;
 use crate::{Database, Result};
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -49,7 +50,7 @@ impl Sort {
 pub fn sort_items(items: &mut [&Item], sort: Sort) {
     match sort {
         Sort::Manual => {}
-        Sort::Title => items.sort_by_cached_key(|item| item.title.to_lowercase()),
+        Sort::Title => items.sort_by_cached_key(|item| fold(&item.title)),
         Sort::Year => items.sort_by_key(|item| match item.release_year {
             Some(year) => (0, year),
             None => (1, 0),
@@ -290,6 +291,21 @@ mod tests {
         assert!(move_down(&database, &list.id, &first.id).unwrap());
 
         assert_eq!(titles(&database, &list.id), ["B", "A", "C"]);
+    }
+
+    #[test]
+    fn accented_titles_sort_beside_their_plain_letters() {
+        let database = database();
+        for title in ["Zebra", "Éclair", "Eagle", "Fog"] {
+            items::create(&database, MediaKind::Movie, title, None).unwrap();
+        }
+        let stored = items::all(&database).unwrap();
+        let mut shown: Vec<&items::Item> = stored.iter().collect();
+
+        sort_items(&mut shown, Sort::Title);
+
+        let titles: Vec<&str> = shown.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, ["Eagle", "Éclair", "Fog", "Zebra"]);
     }
 
     #[test]

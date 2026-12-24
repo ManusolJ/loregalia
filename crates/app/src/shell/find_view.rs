@@ -12,6 +12,7 @@ use loregalia_core::{
 
 use super::widgets::EmptyPanel;
 use super::{Find, Screen, Shell};
+use crate::metrics::{ICON_SMALL, RADIUS_CARD, TypeScale};
 use crate::theme::Palette;
 
 const SEARCH_WIDTH: f32 = 200.0;
@@ -106,7 +107,7 @@ impl Shell {
                         .cleanable(true)
                         .prefix(
                             Icon::new(IconName::Search)
-                                .with_size(px(16.0))
+                                .with_size(ICON_SMALL)
                                 .text_color(rgb(palette.muted)),
                         ),
                 )
@@ -156,7 +157,7 @@ impl Shell {
             .flex_col()
             .gap_3()
             .p_4()
-            .rounded(px(8.0))
+            .rounded(RADIUS_CARD)
             .border_1()
             .border_color(rgb(palette.line))
             .bg(rgb(palette.surface))
@@ -206,7 +207,7 @@ impl Shell {
     fn tag_filters(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
         if self.library.tags.is_empty() {
             return div()
-                .text_xs()
+                .meta()
                 .text_color(rgb(palette.muted))
                 .child("No tags yet. Add them from an item's details.")
                 .into_any_element();

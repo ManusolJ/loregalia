@@ -9,6 +9,7 @@ use loregalia_core::{Database, keys, settings};
 use super::metadata_view::{default_details, default_search};
 use super::widgets::FORM_WIDTH;
 use super::{Screen, Shell};
+use crate::metrics::TypeScale;
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -187,7 +188,7 @@ impl Shell {
                         .role(Role::Status)
                         .test_support()
                         .aria_label(message)
-                        .text_xs()
+                        .meta()
                         .text_color(rgb(palette.status_done))
                         .child(message)
                 }));

@@ -18,6 +18,7 @@ use super::open::Form;
 use super::tags_view::TagTarget;
 use super::widgets::{Confirmation, Cover, EmptyPanel, FORM_WIDTH, ROW_COVER_WIDTH};
 use super::{Screen, Shell};
+use crate::metrics::{ICON_SMALL, RADIUS_CARD, TypeScale};
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -239,7 +240,7 @@ impl Shell {
                 .role(Role::Status)
                 .test_support()
                 .aria_label(NO_LISTS)
-                .text_xs()
+                .meta()
                 .text_color(rgb(palette.muted))
                 .child(NO_LISTS)
                 .into_any_element();
@@ -498,7 +499,7 @@ impl Shell {
                 .test_support()
                 .aria_label(message)
                 .text_color(rgb(palette.muted))
-                .text_xs()
+                .meta()
                 .child(message)
                 .into_any_element();
         }
@@ -534,7 +535,7 @@ impl Shell {
                     .flex_col()
                     .gap_0p5()
                     .p_1()
-                    .rounded(px(8.0))
+                    .rounded(RADIUS_CARD)
                     .border_1()
                     .border_color(rgb(palette.line))
                     .bg(rgb(palette.surface))
@@ -546,7 +547,7 @@ impl Shell {
                                 .test_support()
                                 .aria_label("No matches")
                                 .p_2()
-                                .text_xs()
+                                .meta()
                                 .text_color(rgb(palette.muted))
                                 .child("No matches"),
                         )
@@ -572,7 +573,7 @@ impl Shell {
                         results.child(
                             div()
                                 .p_2()
-                                .text_xs()
+                                .meta()
                                 .text_color(rgb(palette.muted))
                                 .child(format!("{hidden} more. Keep typing to narrow them down.")),
                         )
@@ -608,14 +609,14 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .meta()
                             .text_color(rgb(palette.muted))
                             .child(Self::item_metadata(item)),
                     ),
             )
             .child(
                 Icon::new(IconName::Plus)
-                    .with_size(px(16.0))
+                    .with_size(ICON_SMALL)
                     .text_color(rgb(palette.muted)),
             )
             .into_any_element()
@@ -673,7 +674,7 @@ impl Shell {
                     })),
             )
             .child(div().flex_1())
-            .child(div().text_xs().text_color(rgb(palette.muted)).child("Sort"))
+            .child(div().meta().text_color(rgb(palette.muted)).child("Sort"))
             .child(Self::segmented(
                 list_items::Sort::ALL.map(|sort| {
                     Self::segment(format!("sort-{}", sort.key()), self.sort == sort, palette)

@@ -8,7 +8,8 @@ use gpui_kit::{
 use loregalia_core::{dates, items, media::MediaKind, statuses, tags};
 
 use super::Shell;
-use crate::theme::{DISPLAY_FONT, Palette, SELECTED_ALPHA};
+use crate::metrics::{CHIP_HEIGHT, ICON_SMALL, RADIUS_CARD, RADIUS_CONTROL, TypeScale};
+use crate::theme::{Palette, SELECTED_ALPHA};
 
 pub(super) const ROW_COVER_WIDTH: f32 = 40.0;
 pub(super) const TILE_COVER_WIDTH: f32 = 112.0;
@@ -76,16 +77,11 @@ impl Shell {
             .flex_col()
             .items_start()
             .gap_4()
-            .rounded(px(8.0))
+            .rounded(RADIUS_CARD)
             .border_1()
             .border_color(rgb(palette.line))
             .bg(rgb(palette.surface))
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(message),
-            )
+            .child(div().section_title().child(message))
             .child(
                 div()
                     .text_color(rgb(palette.muted))
@@ -113,7 +109,7 @@ impl Shell {
 
     pub(super) fn section_label(label: &'static str, palette: &Palette) -> AnyElement {
         div()
-            .text_xs()
+            .meta()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(palette.muted))
             .child(label)
@@ -134,17 +130,11 @@ impl Shell {
             .flex_col()
             .gap_3()
             .p_4()
-            .rounded(px(8.0))
+            .rounded(RADIUS_CARD)
             .bg(rgb(palette.surface))
             .border_1()
             .border_color(rgb(palette.line))
-            .child(
-                div()
-                    .text_base()
-                    .line_height(px(24.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
+            .child(div().section_title().child(title))
     }
 
     pub(super) fn note(text: &'static str, palette: &Palette) -> AnyElement {
@@ -174,7 +164,7 @@ impl Shell {
             .when(checked, |row| {
                 row.child(
                     Icon::new(IconName::Check)
-                        .with_size(px(16.0))
+                        .with_size(ICON_SMALL)
                         .text_color(rgb(palette.accent)),
                 )
             })
@@ -191,7 +181,7 @@ impl Shell {
             .role(Role::Alert)
             .test_support()
             .aria_label(message.clone())
-            .text_xs()
+            .meta()
             .text_color(rgb(palette.danger))
             .child(message)
             .into_any_element()
@@ -230,10 +220,7 @@ impl Shell {
             .role(Role::Heading)
             .test_support()
             .aria_label(title)
-            .font_family(DISPLAY_FONT)
-            .text_size(px(28.0))
-            .line_height(px(34.0))
-            .font_weight(FontWeight::SEMIBOLD)
+            .page_title()
             .child(title)
             .into_any_element()
     }
@@ -272,12 +259,7 @@ impl Shell {
                             .text_color(rgb(palette.muted)),
                     ),
             )
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(empty.message),
-            )
+            .child(div().section_title().child(empty.message))
             .child(
                 div()
                     .max_w(px(420.0))
@@ -323,7 +305,7 @@ impl Shell {
             )
             .child(
                 div()
-                    .text_xs()
+                    .meta()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(palette.content))
                     .child(status.label.clone()),
@@ -335,9 +317,9 @@ impl Shell {
 
         Button::new(id)
             .ghost()
-            .h(px(24.0))
+            .h(CHIP_HEIGHT)
             .px_2()
-            .rounded(px(6.0))
+            .rounded(RADIUS_CONTROL)
             .bg(color.alpha(SELECTED_ALPHA))
             .accessibility_label(status.label.clone())
             .child(Self::status_content(status, palette))
@@ -355,11 +337,11 @@ impl Shell {
             .test_support()
             .aria_label(status.label.clone())
             .flex_none()
-            .h(px(24.0))
+            .h(CHIP_HEIGHT)
             .px_2()
             .flex()
             .items_center()
-            .rounded(px(6.0))
+            .rounded(RADIUS_CONTROL)
             .bg(color.alpha(SELECTED_ALPHA))
             .child(Self::status_content(status, palette))
             .into_any_element()
@@ -370,14 +352,14 @@ impl Shell {
             .id(id)
             .test_support()
             .aria_label(tag.name.clone())
-            .h(px(26.0))
-            .px_3()
+            .h(CHIP_HEIGHT)
+            .px_2()
             .flex()
             .items_center()
-            .rounded(px(13.0))
+            .rounded(RADIUS_CONTROL)
             .border_1()
             .border_color(rgb(palette.line))
-            .text_xs()
+            .meta()
             .text_color(rgb(palette.content))
             .child(tag.name.clone())
             .into_any_element()
@@ -415,7 +397,7 @@ impl Shell {
             .w(px(width))
             .h(px(width * 1.5))
             .flex_none()
-            .rounded(px(6.0))
+            .rounded(RADIUS_CONTROL)
             .border_1()
             .border_color(rgb(palette.line))
             .overflow_hidden()

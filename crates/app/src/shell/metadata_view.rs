@@ -22,6 +22,7 @@ use super::Shell;
 use super::items_view::ItemEditor;
 use super::open::Form;
 use super::widgets::{Cover, ROW_COVER_WIDTH};
+use crate::metrics::{ICON, RADIUS_CARD, TypeScale};
 use crate::startup::StorageState;
 use crate::theme::Palette;
 
@@ -365,13 +366,13 @@ impl Shell {
                             .font_weight(FontWeight::MEDIUM)
                             .child(candidate.title.clone()),
                     )
-                    .child(div().text_xs().text_color(rgb(palette.muted)).child(facts)),
+                    .child(div().meta().text_color(rgb(palette.muted)).child(facts)),
             )
             .when(already_added, |row| {
                 row.child(
                     div()
                         .flex_none()
-                        .text_xs()
+                        .meta()
                         .text_color(rgb(palette.muted))
                         .child("In your library"),
                 )
@@ -388,7 +389,7 @@ impl Shell {
                         .flex_none()
                         .child(
                             Icon::new(IconName::Check)
-                                .with_size(px(18.0))
+                                .with_size(ICON)
                                 .text_color(rgb(palette.accent)),
                         ),
                 )
@@ -440,7 +441,7 @@ impl Shell {
         panel = match &editor.search {
             SearchStatus::Idle => panel.child(
                 div()
-                    .text_xs()
+                    .meta()
                     .text_color(rgb(palette.muted))
                     .child(format!("Searches {source_label} and fills in the rest.")),
             ),
@@ -451,7 +452,7 @@ impl Shell {
                     .test_support()
                     .aria_label(format!("Searching {source_label}"))
                     .text_color(rgb(palette.muted))
-                    .text_xs()
+                    .meta()
                     .child(format!("Searching {source_label}")),
             ),
             SearchStatus::Empty => panel.child(
@@ -461,7 +462,7 @@ impl Shell {
                     .test_support()
                     .aria_label(format!("No matches on {source_label}"))
                     .text_color(rgb(palette.muted))
-                    .text_xs()
+                    .meta()
                     .child(format!("No matches on {source_label}")),
             ),
             SearchStatus::Failed(message) => panel.child(
@@ -471,7 +472,7 @@ impl Shell {
                     .test_support()
                     .aria_label(message.clone())
                     .text_color(rgb(palette.danger))
-                    .text_xs()
+                    .meta()
                     .child(message.clone()),
             ),
             SearchStatus::Results(results) => {
@@ -507,7 +508,7 @@ impl Shell {
                 panel
                     .child(
                         div()
-                            .text_xs()
+                            .meta()
                             .text_color(rgb(palette.muted))
                             .child(format!("Results from {source_label}")),
                     )
@@ -521,7 +522,7 @@ impl Shell {
                             .p_1()
                             .max_h(px(300.0))
                             .overflow_y_scroll()
-                            .rounded(px(8.0))
+                            .rounded(RADIUS_CARD)
                             .border_1()
                             .border_color(rgb(palette.line))
                             .bg(rgb(palette.surface))
