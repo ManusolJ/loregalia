@@ -7,7 +7,7 @@ use super::tags_view::TagRename;
 use super::{Screen, Shell};
 
 pub(super) enum Draft {
-    Item(ItemEditor),
+    Item(Box<ItemEditor>),
     List(Editor),
     Tag(TagRename),
 }

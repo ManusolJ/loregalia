@@ -473,17 +473,15 @@ impl Shell {
                     .child("No seasons yet")
                     .into_any_element()
             } else {
-                div()
+                let rows = seasons
+                    .iter()
+                    .map(|season| self.season_row(season, palette, cx))
+                    .collect();
+                self.season_rows
+                    .column(rows, cx)
                     .id("seasons")
                     .role(Role::List)
                     .test_support()
-                    .flex()
-                    .flex_col()
-                    .children(
-                        seasons
-                            .iter()
-                            .map(|season| self.season_row(season, palette, cx)),
-                    )
                     .into_any_element()
             })
             .children(editor.map(|editor| self.season_form(editor, palette, cx)))

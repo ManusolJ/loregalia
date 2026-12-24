@@ -57,6 +57,7 @@ pub(super) struct ItemEditor {
     pub(super) id: Option<String>,
     pub(super) from_source: Option<Source>,
     pub(super) was: MediaKind,
+    pub(super) known_year: Option<i32>,
     pub(super) kind: MediaKind,
     pub(super) title: Entity<InputState>,
     pub(super) year: Entity<InputState>,
@@ -91,10 +92,11 @@ impl Shell {
         self.close_editors();
         self.clear_find();
         self.detail = None;
-        self.form = Some(Form::Item(ItemEditor {
+        self.form = Some(Form::Item(Box::new(ItemEditor {
             id: None,
             from_source: None,
             was: MediaKind::Movie,
+            known_year: None,
             kind: MediaKind::Movie,
             title,
             year,
@@ -102,7 +104,7 @@ impl Shell {
             search: SearchStatus::Idle,
             search_request: 0,
             lookup: None,
-        }));
+        })));
         cx.notify();
     }
 
@@ -115,6 +117,7 @@ impl Shell {
         let Some(item) = self.library.item(&id) else {
             return;
         };
+        let known_year = item.release_year;
         let from_source = item.source.as_deref().and_then(Source::from_key);
         let (kind, title_value, year_value) = (
             item.media_kind,
@@ -140,10 +143,11 @@ impl Shell {
         }
 
         self.close_editors();
-        self.form = Some(Form::Item(ItemEditor {
+        self.form = Some(Form::Item(Box::new(ItemEditor {
             id: Some(id),
             from_source,
             was: kind,
+            known_year,
             kind,
             title,
             year,
@@ -151,7 +155,7 @@ impl Shell {
             search: SearchStatus::Idle,
             search_request: 0,
             lookup: None,
-        }));
+        })));
         cx.notify();
     }
 
@@ -231,7 +235,7 @@ impl Shell {
         let known = editor
             .lookup
             .as_ref()
-            .and_then(|lookup| lookup.release_year)
+            .map_or(editor.known_year, |lookup| lookup.release_year)
             .filter(|year| year.to_string() == text.trim());
 
         known.map_or_else(
@@ -434,7 +438,7 @@ impl Shell {
         );
 
         self.page
-            .column(sections)
+            .column(sections, cx)
             .gap_6()
             .id("item-editor")
             .test_support()

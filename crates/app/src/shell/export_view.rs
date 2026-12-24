@@ -66,7 +66,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let target = path.clone();
-        self.queued(
+        self.after_writes(
             cx,
             async move { export::save(&library, format, &target) },
             move |this, outcome, cx| {

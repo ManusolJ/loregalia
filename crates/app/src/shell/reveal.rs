@@ -3,23 +3,30 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Div, FocusHandle, Pixels, ScrollHandle, Window, div, point, px,
+    AnyElement, App, Bounds, Div, FocusHandle, Pixels, ScrollHandle, WeakFocusHandle, Window, div,
+    point, px,
 };
-
-const MOST_SECTIONS: usize = 16;
 
 pub(super) struct Reveal {
     pub(super) scroll: ScrollHandle,
-    handles: Vec<FocusHandle>,
-    seen: Rc<RefCell<Option<FocusHandle>>>,
+    handles: RefCell<Vec<FocusHandle>>,
+    seen: Rc<RefCell<Option<WeakFocusHandle>>>,
 }
 
 impl Reveal {
-    pub(super) fn new(cx: &mut App) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             scroll: ScrollHandle::new(),
-            handles: (0..MOST_SECTIONS).map(|_| cx.focus_handle()).collect(),
+            handles: RefCell::default(),
             seen: Rc::default(),
+        }
+    }
+
+    pub(super) fn nested(&self) -> Self {
+        Self {
+            scroll: self.scroll.clone(),
+            handles: RefCell::default(),
+            seen: self.seen.clone(),
         }
     }
 
@@ -28,28 +35,41 @@ impl Reveal {
     }
 
     pub(super) fn is_focused(&self, window: &Window) -> bool {
-        self.handles.iter().any(|handle| handle.is_focused(window))
+        self.handles
+            .borrow()
+            .iter()
+            .any(|handle| handle.is_focused(window))
     }
 
-    pub(super) fn column(&self, sections: Vec<AnyElement>) -> Div {
+    fn handles_for(&self, sections: usize, cx: &App) -> Vec<FocusHandle> {
+        let mut handles = self.handles.borrow_mut();
+        while handles.len() < sections {
+            handles.push(cx.focus_handle());
+        }
+
+        handles.iter().take(sections).cloned().collect()
+    }
+
+    pub(super) fn column(&self, sections: Vec<AnyElement>, cx: &App) -> Div {
         let (scroll, seen) = (self.scroll.clone(), self.seen.clone());
-        let handles = self.handles.clone();
+        let handles = self.handles_for(sections.len(), cx);
+        let tracked = handles.clone();
 
         div()
             .on_children_prepainted(move |bounds, window, cx| {
-                let focused = window.focused(cx);
+                let focused = window.focused(cx).map(|handle| handle.downgrade());
                 if *seen.borrow() == focused {
-                    return;
-                }
-                seen.borrow_mut().clone_from(&focused);
-                if !window.last_input_was_keyboard() {
                     return;
                 }
                 let section = handles
                     .iter()
                     .zip(&bounds)
                     .find(|(handle, _)| handle.contains_focused(window, cx));
-                if let Some((_, section)) = section
+                let Some((_, section)) = section else {
+                    return;
+                };
+                *seen.borrow_mut() = focused;
+                if window.last_input_was_keyboard()
                     && let Some(shift) = shift(*section, scroll.bounds())
                 {
                     let offset = scroll.offset();
@@ -62,17 +82,19 @@ impl Reveal {
             .children(
                 sections
                     .into_iter()
-                    .zip(&self.handles)
-                    .map(|(section, handle)| div().track_focus(handle).child(section)),
+                    .zip(tracked)
+                    .map(|(section, handle)| div().track_focus(&handle).child(section)),
             )
     }
 }
 
 fn shift(section: Bounds<Pixels>, view: Bounds<Pixels>) -> Option<Pixels> {
-    if view.size.height <= px(0.0) {
+    let covers = section.top() <= view.top() && section.bottom() >= view.bottom();
+    if view.size.height <= px(0.0) || covers {
         None
     } else if section.top() < view.top() {
-        Some(view.top() - section.top())
+        let all = view.top() - section.top();
+        Some(all.min(view.bottom() - section.bottom()).max(px(0.0)))
     } else if section.bottom() > view.bottom() {
         let all = view.bottom() - section.bottom();
         Some(all.max(view.top() - section.top()))
@@ -98,6 +120,7 @@ mod tests {
         assert_eq!(shift(rows(40.0, 100.0), view), Some(px(60.0)));
         assert_eq!(shift(rows(450.0, 100.0), view), Some(px(-50.0)));
         assert_eq!(shift(rows(300.0, 900.0), view), Some(px(-200.0)));
+        assert_eq!(shift(rows(0.0, 900.0), view), None);
         assert_eq!(shift(rows(600.0, 50.0), rows(0.0, 0.0)), None);
     }
 }

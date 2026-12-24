@@ -7,7 +7,7 @@ use super::tags_view::{TagEditor, TagRename};
 pub(super) enum Form {
     List(Editor),
     DeleteList(String),
-    Item(ItemEditor),
+    Item(Box<ItemEditor>),
     DeleteItem { id: String, behind: Option<String> },
     Restore(PendingRestore),
 }

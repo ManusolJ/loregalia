@@ -8307,6 +8307,8 @@ fn closing_right_after_a_change_saves_it_and_the_window_place(cx: &mut TestAppCo
 
     assert!(!close_window(cx, handle));
     assert_eq!(cx.windows().len(), 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
     cx.run_until_parked();
 
     assert!(cx.windows().is_empty());
@@ -8326,6 +8328,8 @@ fn a_window_closes_even_when_nothing_can_be_saved(cx: &mut TestAppContext) {
     break_database(&path).unwrap();
 
     close_window(cx, handle);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
     cx.run_until_parked();
 
     assert!(cx.windows().is_empty());
@@ -8584,4 +8588,129 @@ fn tabbing_through_the_details_keeps_the_focused_control_in_view(cx: &mut TestAp
         assert!(button.top() >= view.top());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn shortcuts_work_after_the_focused_button_is_gone(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let show = seed_item(&path, MediaKind::Show, "Dark", None).unwrap();
+    let season = seed_season(&path, &show.id, 1).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", show.id), cx);
+        window.render_frame(cx);
+        assert!(tab_to(window, cx, &format!("season-status-{}", season.id)) < 60);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let watched = format!("season-set-status-{}-show-done", season.id);
+        assert!(tab_to(window, cx, &watched) < 20);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-f", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("library-search").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn tabbing_through_many_seasons_keeps_each_one_in_view(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let show = seed_item(&path, MediaKind::Show, "Dark", None).unwrap();
+    let seasons: Vec<seasons::Season> = (1..=25)
+        .map(|number| seed_season(&path, &show.id, number).unwrap())
+        .collect();
+    let handle = open_library(cx, &path).unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", show.id), cx);
+        window.render_frame(cx);
+        for season in [&seasons[2], &seasons[14], &seasons[24]] {
+            let id = format!("season-delete-{}", season.id);
+            assert!(tab_to(window, cx, &id) < 60);
+            window.render_frame(cx);
+            let view = window.find("detail-scroll").bounds();
+            let button = window.find(id).bounds();
+            assert!(button.top() >= view.top(), "{button:?} in {view:?}");
+            assert!(button.bottom() <= view.bottom(), "{button:?} in {view:?}");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn pressing_the_title_bar_keeps_the_text_field_focused(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let handle = open_library(cx, &path).unwrap();
+    click(cx, handle, "add-item").unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("metadata-search-input").focused(), Some(true));
+        window.click_at("window-controls", gpui_kit::point(px(2.0), px(4.0)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("metadata-search-input").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_far_year_from_a_source_does_not_block_other_edits(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "100 Years", Some(2115)).unwrap();
+    let handle = open_library(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+        window.click(format!("item-edit-{}", item.id), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("item-year-invalid").is_none());
+    })
+    .unwrap();
+    cx.simulate_input(handle, "One Hundred Years");
+    click(cx, handle, "save-item").unwrap();
+
+    assert_eq!(stored_titles(&path).unwrap(), ["One Hundred Years"]);
+}
+
+#[gpui_kit::test]
+fn a_change_made_after_closing_started_is_saved_too(cx: &mut TestAppContext) {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("loregalia.db");
+    let item = seed_item(&path, MediaKind::Movie, "Dune", None).unwrap();
+    let handle = open_as_the_app_does(cx, &path).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("item-row-{}", item.id), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    close_window(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("item-status-{}-movie-done", item.id), cx);
+    })
+    .unwrap();
+    for _ in 0..10 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+
+    assert!(cx.windows().is_empty());
+    let saved = items::get(&Database::open(&path).unwrap(), &item.id).unwrap();
+    assert_eq!(saved.unwrap().status_id, "movie-done");
 }

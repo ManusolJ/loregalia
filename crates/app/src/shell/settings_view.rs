@@ -304,7 +304,7 @@ impl Shell {
         ];
 
         self.page
-            .column(sections)
+            .column(sections, cx)
             .gap_6()
             .id("settings-screen")
             .role(Role::Region)

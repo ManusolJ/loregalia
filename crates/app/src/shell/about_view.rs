@@ -157,7 +157,7 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn about_element(&self, palette: &Palette) -> AnyElement {
+    pub(super) fn about_element(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
         let data_path = match &self.storage {
             StorageState::Ready(path) => path.display().to_string(),
@@ -244,7 +244,7 @@ impl Shell {
             .into_any_element();
 
         self.page
-            .column(vec![intro, sources, privacy, support, data])
+            .column(vec![intro, sources, privacy, support, data], cx)
             .gap_6()
             .id("about-screen")
             .role(Role::Region)

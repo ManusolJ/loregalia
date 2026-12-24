@@ -76,8 +76,13 @@ impl SourceHealth {
         notices: &Notices,
         now: i64,
     ) -> Result<T, RelayError> {
-        let refused = matches!(outcome, Err(Error::Unauthorized));
-        self.rejected.store(refused, Ordering::Relaxed);
+        match &outcome {
+            Err(Error::Unauthorized) => self.rejected.store(true, Ordering::Relaxed),
+            Ok(_) | Err(Error::HttpStatus { code: 404 }) => {
+                self.rejected.store(false, Ordering::Relaxed);
+            }
+            Err(_) => {}
+        }
 
         outcome.map_err(|error| {
             if let Some(kind) = kind_of(&error) {
@@ -130,7 +135,12 @@ mod tests {
         assert_eq!(refused, Err(RelayError::UpstreamRejected));
         assert_eq!(source.rejected(), Some("tmdb"));
 
-        source.note(Ok(()), &notices, 2).unwrap();
+        for unrelated in [Error::ConnectionFailed, Error::HttpStatus { code: 502 }] {
+            assert!(source.note::<()>(Err(unrelated), &notices, 2).is_err());
+            assert_eq!(source.rejected(), Some("tmdb"));
+        }
+
+        source.note(Ok(()), &notices, 3).unwrap();
         assert_eq!(source.rejected(), None);
     }
 

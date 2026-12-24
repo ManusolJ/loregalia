@@ -100,12 +100,13 @@ impl Shell {
         let draws_detail =
             matches!(self.screen, Screen::Library | Screen::Pick) && self.detail_item().is_some();
         let asks = self.panels.asks() || self.form.as_ref().is_some_and(Form::asks);
-        if self.panel.is_focused(window) && draws_detail {
+        let in_panel = self.panel.is_focused(window) || self.season_rows.is_focused(window);
+        if in_panel && draws_detail {
             self.detail_focus.focus(window, cx);
         }
         let stranded = (self.detail_focus.is_focused(window) && !draws_detail)
             || (self.confirm_focus.is_focused(window) && !asks)
-            || self.panel.is_focused(window)
+            || in_panel
             || self.page.is_focused(window)
             || self
                 .followed

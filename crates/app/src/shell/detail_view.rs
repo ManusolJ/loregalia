@@ -104,7 +104,7 @@ impl Shell {
                     .overflow_y_scroll()
                     .px_6()
                     .pb_6()
-                    .child(self.panel.column(sections).gap_6()),
+                    .child(self.panel.column(sections, cx).gap_6()),
             );
 
         if docked {

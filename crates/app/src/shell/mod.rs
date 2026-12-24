@@ -138,9 +138,11 @@ pub struct Shell {
     confirm_focus: FocusHandle,
     refocus: Option<FocusHandle>,
     writes: Option<Task<()>>,
+    waiting: usize,
     searches: u64,
     keys_unread: Option<String>,
     panel: Reveal,
+    season_rows: Reveal,
     page: Reveal,
     page_shown: Option<(Screen, bool)>,
     cursor: Option<String>,
@@ -252,6 +254,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let loading = matches!(&storage, StorageState::Ready(_));
+        let panel = Reveal::new();
         let mut shell = Self {
             covers: cx.new(|_| CoverImages::default()),
             focus_handle: cx.focus_handle(),
@@ -259,10 +262,12 @@ impl Shell {
             confirm_focus: cx.focus_handle(),
             refocus: None,
             writes: None,
+            waiting: 0,
             searches: 0,
             keys_unread: None,
-            panel: Reveal::new(cx),
-            page: Reveal::new(cx),
+            season_rows: panel.nested(),
+            panel,
+            page: Reveal::new(),
             page_shown: None,
             cursor: None,
             nudge: None,
@@ -612,7 +617,7 @@ impl Shell {
             StorageState::Failed(message) => self.storage_failed_element(message, palette, cx),
             StorageState::Ready(_) if self.loading => Self::loading_element(palette),
             StorageState::Ready(_) => match self.screen {
-                Screen::About => self.about_element(palette),
+                Screen::About => self.about_element(palette, cx),
                 Screen::Settings => match &self.form {
                     Some(Form::Restore(pending)) => {
                         self.confirm_restore_element(pending, palette, cx)
@@ -1245,10 +1250,6 @@ impl Render for Shell {
         div()
             .image_cache(self.covers.clone())
             .id("shell")
-            .key_context(SHELL_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(Self::focus_search))
             .size_full()
             .flex()
             .flex_col()
@@ -1258,6 +1259,10 @@ impl Render for Shell {
             .child(Self::title_bar(&palette))
             .child(
                 div()
+                    .key_context(SHELL_CONTEXT)
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(Self::dismiss))
+                    .on_action(cx.listener(Self::focus_search))
                     .relative()
                     .flex_1()
                     .min_h_0()
