@@ -54,6 +54,8 @@ pub struct Item {
 pub struct Lookup {
     pub source: Source,
     pub external_id: String,
+    pub title: String,
+    pub release_year: Option<i32>,
     pub cover_url: Option<String>,
 }
 
@@ -127,8 +129,8 @@ pub fn create_from_lookup(
 ) -> Result<Item> {
     let id = Uuid::now_v7().to_string();
     let source_data = SourceData {
-        title: title.to_owned(),
-        release_year,
+        title: lookup.title.clone(),
+        release_year: lookup.release_year,
         cover_url: lookup.cover_url.clone(),
         details: None,
     };
@@ -633,6 +635,8 @@ mod tests {
         let lookup = Lookup {
             source: crate::providers::Source::TvMaze,
             external_id: "39235".to_owned(),
+            title: "A Confession".to_owned(),
+            release_year: Some(2019),
             cover_url: Some("https://example.test/poster.jpg".to_owned()),
         };
 
@@ -675,6 +679,8 @@ mod tests {
         let lookup = Lookup {
             source: crate::providers::Source::Tmdb,
             external_id: "438631".to_owned(),
+            title: "Dune".to_owned(),
+            release_year: Some(2021),
             cover_url: Some("https://image.example/old.jpg".to_owned()),
         };
         let created =
@@ -716,6 +722,8 @@ mod tests {
         let lookup = Lookup {
             source: crate::providers::Source::Tmdb,
             external_id: "438631".to_owned(),
+            title: "Dune".to_owned(),
+            release_year: Some(2021),
             cover_url: Some("https://image.example/old.jpg".to_owned()),
         };
         let created =
@@ -753,6 +761,38 @@ mod tests {
     }
 
     #[test]
+    fn a_title_and_year_corrected_while_adding_survive_the_first_refresh() {
+        let database = database();
+        let lookup = Lookup {
+            source: Source::Tmdb,
+            external_id: "438631".to_owned(),
+            title: "Dune".to_owned(),
+            release_year: None,
+            cover_url: None,
+        };
+        let item = create_from_lookup(
+            &database,
+            MediaKind::Movie,
+            "Dune with Ana",
+            Some(2021),
+            &lookup,
+        )
+        .unwrap();
+        let latest = SourceData {
+            title: "Dune: Part One".to_owned(),
+            release_year: Some(2020),
+            cover_url: None,
+            details: Some(crate::details::Details::default()),
+        };
+
+        apply_refresh(&database, &item.id, latest, "2026-12-24T00:00:00.000Z").unwrap();
+
+        let stored = stored_item(&database, &item.id);
+        assert_eq!(stored.title, "Dune with Ana");
+        assert_eq!(stored.release_year, Some(2021));
+    }
+
+    #[test]
     fn a_refresh_without_previous_source_data_keeps_visible_fields() {
         let database = database();
         let created = create(&database, MediaKind::Movie, "Dune", Some(2021)).unwrap();
@@ -780,6 +820,8 @@ mod tests {
             &Lookup {
                 source: crate::providers::Source::Tmdb,
                 external_id: "438631".to_owned(),
+                title: "Dune".to_owned(),
+                release_year: Some(2021),
                 cover_url: None,
             },
         )
@@ -792,6 +834,8 @@ mod tests {
             &Lookup {
                 source: crate::providers::Source::Tmdb,
                 external_id: "693134".to_owned(),
+                title: "Dune: Part Two".to_owned(),
+                release_year: Some(2024),
                 cover_url: None,
             },
         )
@@ -804,6 +848,8 @@ mod tests {
             &Lookup {
                 source: crate::providers::Source::TvMaze,
                 external_id: "42".to_owned(),
+                title: "Dark".to_owned(),
+                release_year: Some(2017),
                 cover_url: None,
             },
         )
@@ -849,6 +895,8 @@ mod tests {
         let lookup = Lookup {
             source: crate::providers::Source::TvMaze,
             external_id: "39235".to_owned(),
+            title: "A Confession".to_owned(),
+            release_year: Some(2019),
             cover_url: None,
         };
         create_from_lookup(
@@ -904,6 +952,8 @@ mod tests {
         let lookup = Lookup {
             source: crate::providers::Source::TvMaze,
             external_id: "42".to_owned(),
+            title: "Dark".to_owned(),
+            release_year: Some(2017),
             cover_url: None,
         };
         let existing =
@@ -1007,6 +1057,8 @@ mod tests {
             &Lookup {
                 source,
                 external_id: id.to_owned(),
+                title: "Title".to_owned(),
+                release_year: Some(2020),
                 cover_url: None,
             },
         )

@@ -299,6 +299,8 @@ impl Shell {
         editor.lookup = Some(items::Lookup {
             source: candidate.source,
             external_id: candidate.external_id.clone(),
+            title: candidate.title.clone(),
+            release_year: candidate.release_year,
             cover_url: candidate.cover_url.clone(),
         });
 

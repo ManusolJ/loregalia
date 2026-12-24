@@ -105,6 +105,7 @@ impl Shell {
 
         div()
             .id("detail-drawer")
+            .occlude()
             .absolute()
             .top_0()
             .right_0()

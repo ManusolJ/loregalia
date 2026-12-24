@@ -450,6 +450,8 @@ mod tests {
             &items::Lookup {
                 source: Source::TvMaze,
                 external_id: "42".to_owned(),
+                title: "Pokémon, \"the\" show".to_owned(),
+                release_year: Some(1997),
                 cover_url: Some("https://static.tvmaze.com/x.jpg".to_owned()),
             },
         )
