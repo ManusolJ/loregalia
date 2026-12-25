@@ -4158,7 +4158,7 @@ dependencies = [
 
 [[package]]
 name = "loregalia"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -4169,7 +4169,7 @@ dependencies = [
 
 [[package]]
 name = "loregalia-core"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "keyring-core",
  "rusqlite",
@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "loregalia-relay"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "axum",
  "loregalia-core",
@@ -9084,7 +9084,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.5.1"
+version = "1.5.2"
 
 [[package]]
 name = "y4m"
